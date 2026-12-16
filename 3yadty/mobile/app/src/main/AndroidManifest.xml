@@ -17,10 +17,6 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.MyApplication">
 
-        <meta-data
-            android:name="com.google.android.geo.API_KEY"
-            android:value="${MAPS_API_KEY}" />
-
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -54,5 +50,6 @@
 
         <activity android:name=".presentation.screens.clinic.ClinicDashboardActivity" android:exported="false" />
         <activity android:name=".presentation.screens.clinic.AppointmentManagementActivity" android:exported="false" />
+        <activity android:name=".presentation.screens.patient.NotificationsActivity" android:exported="false" />
     </application>
 </manifest>

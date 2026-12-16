@@ -49,6 +49,7 @@ class ClinicSearchActivity : ComponentActivity() {
 @Composable
 fun ClinicSearchScreen(vm: ClinicSearchViewModel, onHome: () -> Unit, onOpen: (String) -> Unit, initialFilters: Boolean = false) {
     var showFilters by remember { mutableStateOf(initialFilters) }
+    var mapMode by remember { mutableStateOf(false) }
     val results = vm.results()
     Scaffold(bottomBar = {
         NavigationBar {
@@ -64,7 +65,7 @@ fun ClinicSearchScreen(vm: ClinicSearchViewModel, onHome: () -> Unit, onOpen: (S
                 AppSearchBar(vm.query, { vm.query = it }, Modifier.weight(1f), placeholder = "ابحث عن دكتور أو تخصص")
                 TextButton(onClick = { showFilters = true }) { Text("فلترة") }
             }
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(Dimens.Small)) {
+            if (!mapMode) LazyRow(horizontalArrangement = Arrangement.spacedBy(Dimens.Small)) {
                 items(vm.specialties) { specialty ->
                     FilterChip(vm.filters.specialty == specialty, { vm.filters = vm.filters.copy(specialty = specialty) }, label = { Text(specialty) })
                 }
@@ -72,12 +73,13 @@ fun ClinicSearchScreen(vm: ClinicSearchViewModel, onHome: () -> Unit, onOpen: (S
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("تم العثور على ${results.size} عيادة")
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    AppBadge("قائمة", tone = BadgeTone.Primary)
-                    TextButton(onClick = { onOpen("الخريطة") }) { Text("خريطة") }
+                    TextButton(onClick = { mapMode = false }) { Text("قائمة") }
+                    TextButton(onClick = { mapMode = true }) { Text("خريطة") }
                 }
             }
-            AppBadge("بيانات تجريبية")
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Dimens.Small)) {
+            if (!mapMode) AppBadge("بيانات تجريبية")
+            if (mapMode) PatientClinicMap(results, { onOpen(it.name) }, Modifier.weight(1f))
+            else LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Dimens.Small)) {
                 if (results.isEmpty()) item { Text("لا توجد عيادات مطابقة") }
                 items(results, key = { it.id }) { clinic ->
                     SearchClinicCard(clinic) { onOpen(clinic.name) }
