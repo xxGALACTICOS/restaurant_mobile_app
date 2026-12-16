@@ -36,7 +36,7 @@ class LoginActivity : ComponentActivity() {
                         startActivity(Intent(this, ForgotPasswordActivity::class.java))
                     },
                     onValid = {
-                        Toast.makeText(this, "البيانات صحيحة مبدئياً - لم يتم الربط بالخادم بعد", Toast.LENGTH_LONG).show()
+                        startActivity(Intent(this, com.example.myapplication.presentation.screens.patient.PatientHomeActivity::class.java))
                     }
                 )
             }

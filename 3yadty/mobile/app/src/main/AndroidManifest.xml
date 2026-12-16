@@ -31,6 +31,13 @@
     <activity android:name=".presentation.screens.auth.WelcomeActivity" android:exported="false" /><activity android:name=".presentation.screens.auth.AccountTypeActivity" android:exported="false" /><activity android:name=".presentation.screens.auth.LoginActivity" android:exported="false" android:windowSoftInputMode="adjustResize" /><activity android:name=".presentation.screens.auth.PatientRegistrationActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
     <activity android:name=".presentation.screens.auth.ClinicRegistrationActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
     <activity android:name=".presentation.screens.auth.ForgotPasswordActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+    <activity android:name=".presentation.screens.patient.PatientHomeActivity" android:exported="false" />
+    <activity android:name=".presentation.screens.patient.ClinicSearchActivity" android:exported="false" />
+    <activity android:name=".presentation.screens.patient.ClinicDetailsActivity" android:exported="false" />
+    <activity android:name=".presentation.screens.patient.BookAppointmentActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+    <activity android:name=".presentation.screens.patient.BookingConfirmationActivity" android:exported="false" />
+    <activity android:name=".presentation.screens.patient.MyAppointmentsActivity" android:exported="false" />
+    <activity android:name=".presentation.screens.patient.LiveQueueActivity" android:exported="false" />
     </application>
 
 </manifest>
