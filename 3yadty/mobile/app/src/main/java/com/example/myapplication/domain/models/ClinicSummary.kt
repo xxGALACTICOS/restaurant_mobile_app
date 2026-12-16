@@ -12,5 +12,7 @@ data class ClinicSummary(
     val rating: Double,
     val waitingPatients: Int,
     val openNow: Boolean,
-    val availableToday: Boolean
+    val availableToday: Boolean,
+    val latitude: Double? = null,
+    val longitude: Double? = null
 )

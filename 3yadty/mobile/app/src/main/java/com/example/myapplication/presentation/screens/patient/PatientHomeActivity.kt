@@ -36,6 +36,7 @@ class PatientHomeActivity : ComponentActivity() {
                 val vm: PatientHomeViewModel = viewModel()
                 PatientHomeScreen(vm = vm, onOpen = { title ->
                     when (title) {
+                        "الإشعارات" -> startActivity(Intent(this, NotificationsActivity::class.java))
                         "حسابي" -> startActivity(Intent(this, PatientProfileActivity::class.java))
                         "حجوزاتي" -> startActivity(Intent(this, MyAppointmentsActivity::class.java))
                         "متابعة الدور" -> {
