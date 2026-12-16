@@ -2,6 +2,7 @@ package com.example.myapplication.presentation.screens.clinic
 
 import android.os.Bundle
 import android.widget.Toast
+import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -15,19 +16,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.myapplication.data.repository.ClinicAppointment
+import com.example.myapplication.data.repository.ClinicAppointmentsMockRepository
 import com.example.myapplication.presentation.components.AppBadge
 import com.example.myapplication.presentation.components.BadgeTone
 import com.example.myapplication.ui.theme.MyApplicationTheme
-
-private data class ClinicAppointment(
-    val patientName: String,
-    val phone: String,
-    val time: String,
-    val queueNumber: Int,
-    val source: String,
-    val category: String,
-    val status: String
-)
 
 class AppointmentManagementActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -41,9 +34,15 @@ class AppointmentManagementActivity : ComponentActivity() {
                         startActivity(android.content.Intent(this, ClinicDashboardActivity::class.java))
                         finish()
                     },
-                    onPlaceholder = { destination ->
-                        Toast.makeText(this, "سيتم تنفيذ شاشة $destination لاحقاً", Toast.LENGTH_SHORT).show()
-                    }
+                    onOpenQueue = {
+                        startActivity(Intent(this, LiveQueueManagementActivity::class.java))
+                        finish()
+                    },
+                    onAddAppointment = {
+                        startActivity(Intent(this, AddManualAppointmentActivity::class.java))
+                    },
+                    onOpenFinance = { startActivity(Intent(this, ClinicFinanceActivity::class.java)); finish() },
+                    onOpenMore = { startActivity(Intent(this, ClinicMoreActivity::class.java)); finish() }
                 )
             }
         }
@@ -54,7 +53,10 @@ class AppointmentManagementActivity : ComponentActivity() {
 private fun AppointmentManagementScreen(
     onBack: () -> Unit,
     onOpenDashboard: () -> Unit,
-    onPlaceholder: (String) -> Unit
+    onAddAppointment: () -> Unit,
+    onOpenQueue: () -> Unit,
+    onOpenFinance: () -> Unit,
+    onOpenMore: () -> Unit
 ) {
     val tabs = listOf("اليوم", "القادمة", "المكتملة", "الملغاة")
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -64,16 +66,8 @@ private fun AppointmentManagementScreen(
     var selectedAppointment by remember { mutableStateOf<ClinicAppointment?>(null) }
     var appointmentToCancel by remember { mutableStateOf<ClinicAppointment?>(null) }
 
-    val appointments = remember {
-        mutableStateListOf(
-            ClinicAppointment("نورهان السيد", "01098765432", "02:45 م", 9, "حجز تطبيق", "اليوم", "حجز تطبيق"),
-            ClinicAppointment("كريم مصطفى", "01122334455", "03:00 م", 10, "حجز مباشر", "اليوم", "حجز مباشر"),
-            ClinicAppointment("أحمد محمود علي", "01012345678", "03:30 م", 12, "حجز تطبيق", "اليوم", "مؤكد"),
-            ClinicAppointment("هالة محمد", "01055556666", "10:00 ص", 13, "حجز تطبيق", "القادمة", "حجز تطبيق"),
-            ClinicAppointment("محمد سمير", "01234567890", "01:30 م", 7, "حجز مباشر", "المكتملة", "مكتمل"),
-            ClinicAppointment("منى عادل", "01111112222", "04:00 م", 14, "حجز تطبيق", "الملغاة", "ملغي")
-        )
-    }
+    val appointments = ClinicAppointmentsMockRepository.appointments
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     val filteredAppointments = appointments.filter { appointment ->
         val matchesTab = appointment.category == tabs[selectedTab]
@@ -101,19 +95,19 @@ private fun AppointmentManagementScreen(
                 )
                 NavigationBarItem(
                     selected = false,
-                    onClick = { onPlaceholder("إدارة الانتظار") },
+                    onClick = onOpenQueue,
                     icon = { Text("♟", style = MaterialTheme.typography.titleLarge) },
                     label = { Text("الانتظار") }
                 )
                 NavigationBarItem(
                     selected = false,
-                    onClick = { onPlaceholder("المالية") },
+                    onClick = onOpenFinance,
                     icon = { Text("▣", style = MaterialTheme.typography.titleLarge) },
                     label = { Text("المالية") }
                 )
                 NavigationBarItem(
                     selected = false,
-                    onClick = { onPlaceholder("المزيد") },
+                    onClick = onOpenMore,
                     icon = { Text("☰", style = MaterialTheme.typography.titleLarge) },
                     label = { Text("المزيد") }
                 )
@@ -121,7 +115,7 @@ private fun AppointmentManagementScreen(
         },
         floatingActionButton = {
             FloatingActionButton(
-                onClick = { onPlaceholder("إضافة موعد") },
+                onClick = onAddAppointment,
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary
             ) {
@@ -215,16 +209,20 @@ private fun AppointmentManagementScreen(
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(filteredAppointments, key = { it.phone }) { appointment ->
+                    items(filteredAppointments, key = { it.appointmentId }) { appointment ->
                         AppointmentCard(
                             appointment = appointment,
                             onCheckIn = {
-                                val index = appointments.indexOfFirst { it.phone == appointment.phone }
-                                if (index >= 0) {
-                                    appointments[index] = appointments[index].copy(status = "تم تسجيل الحضور")
-                                }
+                                ClinicAppointmentsMockRepository.updateStatus(
+                                    appointment.appointmentId,
+                                    com.example.myapplication.data.repository.AppointmentStatus.CHECKED_IN
+                                )
                             },
-                            onDetails = { selectedAppointment = appointment },
+                            onDetails = {
+                                val intent = Intent(context, AppointmentDetailsActivity::class.java)
+                                intent.putExtra("appointment_id", appointment.appointmentId)
+                                context.startActivity(intent)
+                            },
                             onCancel = { appointmentToCancel = appointment }
                         )
                     }
@@ -292,10 +290,10 @@ private fun AppointmentManagementScreen(
             text = { Text("هل تريد إلغاء حجز ${appointment.patientName}؟") },
             confirmButton = {
                 TextButton(onClick = {
-                    val index = appointments.indexOfFirst { it.phone == appointment.phone }
-                    if (index >= 0) {
-                        appointments[index] = appointments[index].copy(category = "الملغاة", status = "ملغي")
-                    }
+                    ClinicAppointmentsMockRepository.updateStatus(
+                        appointment.appointmentId,
+                        com.example.myapplication.data.repository.AppointmentStatus.CANCELLED
+                    )
                     appointmentToCancel = null
                 }) { Text("تأكيد الإلغاء", color = MaterialTheme.colorScheme.error) }
             },

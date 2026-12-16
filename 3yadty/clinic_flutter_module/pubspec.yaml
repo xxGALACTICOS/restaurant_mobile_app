@@ -1,0 +1,32 @@
+name: clinic_flutter_module
+description: "Flutter screens for the 3yadty clinic module."
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.14.3
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
+  fonts:
+    - family: Cairo
+      fonts:
+        - asset: assets/fonts/Cairo.ttf
+          weight: 700
+    - family: Tajawal
+      fonts:
+        - asset: assets/fonts/Tajawal-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Tajawal-Medium.ttf
+          weight: 500
+  module:
+    androidX: true
+    androidPackage: com.example.cliniccare.clinic_flutter_module
+    iosBundleIdentifier: com.example.cliniccare.clinicFlutterModule

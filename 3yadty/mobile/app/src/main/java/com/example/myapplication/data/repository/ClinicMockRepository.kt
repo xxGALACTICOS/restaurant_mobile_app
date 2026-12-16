@@ -10,7 +10,10 @@ data class ClinicMockAccount(
     val price: String,
     val email: String,
     val address: String,
-    val password: String
+    val password: String,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val imageUri: String? = null
 )
 
 object ClinicMockRepository {
@@ -23,6 +26,9 @@ object ClinicMockRepository {
     private const val KEY_EMAIL = "email"
     private const val KEY_ADDRESS = "address"
     private const val KEY_PASSWORD = "password"
+    private const val KEY_LATITUDE = "latitude"
+    private const val KEY_LONGITUDE = "longitude"
+    private const val KEY_IMAGE_URI = "image_uri"
     private const val KEY_REGISTERED = "registered"
 
     fun save(context: Context, account: ClinicMockAccount) {
@@ -36,6 +42,9 @@ object ClinicMockRepository {
             .putString(KEY_EMAIL, account.email)
             .putString(KEY_ADDRESS, account.address)
             .putString(KEY_PASSWORD, account.password)
+            .putString(KEY_LATITUDE, account.latitude?.toString())
+            .putString(KEY_LONGITUDE, account.longitude?.toString())
+            .putString(KEY_IMAGE_URI, account.imageUri)
             .putBoolean(KEY_REGISTERED, true)
             .apply()
     }
@@ -43,7 +52,6 @@ object ClinicMockRepository {
     fun getAccount(context: Context): ClinicMockAccount? {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (!prefs.getBoolean(KEY_REGISTERED, false)) return null
-
         return ClinicMockAccount(
             clinicName = prefs.getString(KEY_CLINIC_NAME, "").orEmpty(),
             doctorName = prefs.getString(KEY_DOCTOR_NAME, "").orEmpty(),
@@ -52,8 +60,15 @@ object ClinicMockRepository {
             price = prefs.getString(KEY_PRICE, "").orEmpty(),
             email = prefs.getString(KEY_EMAIL, "").orEmpty(),
             address = prefs.getString(KEY_ADDRESS, "").orEmpty(),
-            password = prefs.getString(KEY_PASSWORD, "").orEmpty()
+            password = prefs.getString(KEY_PASSWORD, "").orEmpty(),
+            latitude = prefs.getString(KEY_LATITUDE, null)?.toDoubleOrNull(),
+            longitude = prefs.getString(KEY_LONGITUDE, null)?.toDoubleOrNull(),
+            imageUri = prefs.getString(KEY_IMAGE_URI, null)
         )
+    }
+
+    fun clearAccount(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().clear().apply()
     }
 
     fun findByIdentifier(context: Context, identifier: String): ClinicMockAccount? {

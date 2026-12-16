@@ -23,11 +23,23 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.myapplication.R
 import com.example.myapplication.data.repository.ClinicMockRepository
+import com.example.myapplication.data.repository.ClinicStatusMockRepository
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.example.myapplication.presentation.components.*
 import com.example.myapplication.presentation.viewmodels.ClinicDashboardViewModel
 import com.example.myapplication.ui.theme.*
+import io.flutter.embedding.android.FlutterActivity
 
 class ClinicDashboardActivity : ComponentActivity() {
+    private var clinicOpen by mutableStateOf(true)
+
+    override fun onResume() {
+        super.onResume()
+        clinicOpen = ClinicStatusMockRepository.isOpen(this)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -38,11 +50,45 @@ class ClinicDashboardActivity : ComponentActivity() {
                     clinicName = account?.clinicName ?: "????? ????? ????????",
                     doctorName = account?.doctorName ?: "?. ???? ????",
                     specialization = account?.specialization ?: "\u062C\u0644\u062F\u064A\u0629",
+                    clinicOpen = clinicOpen,
                     onOpen = { destination ->
                     when (destination) {
+                        "المزيد" -> startActivity(Intent(this, ClinicMoreActivity::class.java))
                         "\u0625\u062F\u0627\u0631\u0629 \u0627\u0644\u0645\u0648\u0627\u0639\u064A\u062F",
                         "\u0627\u0644\u062D\u062C\u0648\u0632\u0627\u062A" -> {
                             startActivity(Intent(this, AppointmentManagementActivity::class.java))
+                        }
+                        "قائمة المرضى", "المرضى" -> {
+                            startActivity(Intent(this, PatientsListActivity::class.java))
+                        }
+                        "إدارة الدور المباشر", "إدارة الدور" -> {
+                            startActivity(Intent(this, LiveQueueManagementActivity::class.java))
+                        }
+                        "إضافة حجز", "إضافة موعد" -> {
+                            startActivity(Intent(this, AddManualAppointmentActivity::class.java))
+                        }
+                        "المالية", "التقارير المالية" -> {
+                            startActivity(Intent(this, ClinicFinanceActivity::class.java))
+                        }
+                        "التحليلات والتقارير" -> {
+                            startActivity(
+                                FlutterActivity.withNewEngine()
+                                    .initialRoute("/analytics")
+                                    .build(this)
+                            )
+                        }
+                        "المساعد الذكي للعيادة" -> {
+                            startActivity(
+                                FlutterActivity.withNewEngine()
+                                    .initialRoute("/ai-assistant")
+                                    .build(this)
+                            )
+                        }
+                        "تقييمات العيادة" -> {
+                            startActivity(Intent(this, ClinicReviewsActivity::class.java))
+                        }
+                        "إشعارات العيادة" -> {
+                            startActivity(Intent(this, ClinicNotificationsActivity::class.java))
                         }
                         else -> Toast.makeText(this, "سيتم تنفيذ شاشة $destination لاحقاً", Toast.LENGTH_SHORT).show()
                     }
@@ -57,6 +103,7 @@ fun ClinicDashboardScreen(
     clinicName: String,
     doctorName: String,
     specialization: String,
+    clinicOpen: Boolean,
     onOpen: (String) -> Unit,
     vm: ClinicDashboardViewModel = viewModel()
 ) {
@@ -85,7 +132,7 @@ fun ClinicDashboardScreen(
                 .verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            DashboardHeader(clinicName, doctorName, specialization)
+            DashboardHeader(clinicName, doctorName, specialization, clinicOpen)
 
 
             Surface(
@@ -119,6 +166,21 @@ fun ClinicDashboardScreen(
                 DashboardMetric("إيراد اليوم", "${vm.todayRevenue} ج.م", Modifier.weight(1f), Success)
                 DashboardMetric("مصروفات", "${vm.todayExpenses} ج.م", Modifier.weight(1f), Error)
                 DashboardMetric("صافي الربح", "${vm.todayNetProfit} ج.م", Modifier.weight(1f), MaterialTheme.colorScheme.primary)
+            }
+            TextButton(onClick = { onOpen("قائمة المرضى") }, modifier = Modifier.fillMaxWidth()) {
+                Text("عرض قائمة المرضى")
+            }
+
+            TextButton(onClick = { onOpen("التحليلات والتقارير") }, modifier = Modifier.fillMaxWidth()) {
+                Text("عرض التحليلات والتقارير")
+            }
+
+            TextButton(onClick = { onOpen("تقييمات العيادة") }, modifier = Modifier.fillMaxWidth()) {
+                Text("عرض تقييمات العيادة")
+            }
+
+            TextButton(onClick = { onOpen("إشعارات العيادة") }, modifier = Modifier.fillMaxWidth()) {
+                Text("عرض إشعارات العيادة")
             }
 
             Text("إجراءات سريعة", style = MaterialTheme.typography.titleLarge)
@@ -174,7 +236,7 @@ fun ClinicDashboardScreen(
 }
 
 @Composable
-private fun DashboardHeader(clinicName: String, doctorName: String, specialization: String) {
+private fun DashboardHeader(clinicName: String, doctorName: String, specialization: String, clinicOpen: Boolean) {
 
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -185,7 +247,7 @@ private fun DashboardHeader(clinicName: String, doctorName: String, specializati
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
 
         }
-        AppBadge("مفتوحة", tone = BadgeTone.Success)
+        AppBadge(if (clinicOpen) "مفتوحة" else "مغلقة", tone = if (clinicOpen) BadgeTone.Success else BadgeTone.Warning)
     }
 }
 

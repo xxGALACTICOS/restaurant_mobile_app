@@ -263,7 +263,10 @@ fun ClinicRegistrationScreen(
                                     price = vm.price.trim(),
                                     email = vm.email.trim(),
                                     address = vm.address.trim(),
-                                    password = vm.password
+                                    password = vm.password,
+                                    latitude = vm.selectedLatitude,
+                                    longitude = vm.selectedLongitude,
+                                    imageUri = vm.imageUri
                                 )
                             )
                             Toast.makeText(context, "Clinic account created", Toast.LENGTH_SHORT).show()

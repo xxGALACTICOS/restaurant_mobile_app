@@ -1,6 +1,9 @@
 package com.example.myapplication.presentation.viewmodels
 
 import androidx.lifecycle.ViewModel
+import com.example.myapplication.data.repository.ClinicAppointmentsMockRepository
+import com.example.myapplication.data.repository.AppointmentCategory
+import com.example.myapplication.data.repository.AppointmentStatus
 
 data class DashboardAppointment(
     val patientName: String,
@@ -11,22 +14,68 @@ data class DashboardAppointment(
 )
 
 class ClinicDashboardViewModel : ViewModel() {
-    // Temporary local values until the clinic backend is connected.
     val clinicName = "عيادة النور التخصصية"
     val doctorName = "د. أحمد محمد"
-    val currentPatientName = "محمود عبد الرحمن"
-    val currentQueueNumber = 8
 
-    val waitingPatients = 4
-    val totalAppointments = 18
-    val completedAppointments = 11
+    val currentPatientName: String
+        get() = ClinicAppointmentsMockRepository.currentQueueAppointment?.patientName ?: "لا يوجد مريض حالياً"
 
-    val todayRevenue = "3,300"
-    val todayExpenses = "450"
-    val todayNetProfit = "2,850"
+    val currentQueueNumber: Int
+        get() = ClinicAppointmentsMockRepository.currentQueueAppointment?.queueNumber ?: 0
 
-    val upcomingAppointments = listOf(
-        DashboardAppointment("نورهان السيد", 9, "02:45 م", "مسجلة حضور", "التالي"),
-        DashboardAppointment("كريم مصطفى", 10, "03:00 م", "حجز مباشر", "في الانتظار")
-    )
+    private val todayAppointments
+        get() = ClinicAppointmentsMockRepository.appointments.filter {
+            it.scheduledCategory == AppointmentCategory.TODAY.label
+        }
+
+    val waitingPatients: Int
+        get() = ClinicAppointmentsMockRepository.waitingQueue.size
+
+    val totalAppointments: Int
+        get() = todayAppointments.size
+
+    val completedAppointments: Int
+        get() = todayAppointments.count {
+            it.status == AppointmentStatus.COMPLETED.label
+        }
+
+    private val todayDate: String
+        get() = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+
+    private val moneyFormat = java.text.NumberFormat.getNumberInstance(java.util.Locale("ar", "EG"))
+
+    val todayRevenue: String
+        get() = moneyFormat.format(com.example.myapplication.data.repository.ClinicFinanceMockRepository.totalForDate(
+            com.example.myapplication.data.repository.FinanceTransactionType.INCOME, todayDate
+        ))
+    val todayExpenses: String
+        get() = moneyFormat.format(com.example.myapplication.data.repository.ClinicFinanceMockRepository.totalForDate(
+            com.example.myapplication.data.repository.FinanceTransactionType.EXPENSE, todayDate
+        ))
+    val todayNetProfit: String
+        get() = moneyFormat.format(
+            com.example.myapplication.data.repository.ClinicFinanceMockRepository.totalForDate(
+                com.example.myapplication.data.repository.FinanceTransactionType.INCOME, todayDate
+            ) - com.example.myapplication.data.repository.ClinicFinanceMockRepository.totalForDate(
+                com.example.myapplication.data.repository.FinanceTransactionType.EXPENSE, todayDate
+            )
+        )
+
+    val upcomingAppointments: List<DashboardAppointment>
+        get() = ClinicAppointmentsMockRepository.appointments
+            .filter {
+                it.category == AppointmentCategory.TODAY.label ||
+                    it.category == AppointmentCategory.UPCOMING.label
+            }
+            .sortedBy { it.queueNumber }
+            .take(5)
+            .map {
+                DashboardAppointment(
+                    patientName = it.patientName,
+                    queueNumber = it.queueNumber,
+                    time = it.time,
+                    source = it.source,
+                    status = it.status
+                )
+            }
 }

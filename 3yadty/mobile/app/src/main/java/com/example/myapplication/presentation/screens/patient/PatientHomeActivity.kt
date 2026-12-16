@@ -26,6 +26,7 @@ import com.example.myapplication.domain.models.ClinicSummary
 import com.example.myapplication.presentation.components.*
 import com.example.myapplication.presentation.viewmodels.patient.PatientHomeViewModel
 import com.example.myapplication.ui.theme.*
+import io.flutter.embedding.android.FlutterActivity
 
 class PatientHomeActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -37,6 +38,11 @@ class PatientHomeActivity : ComponentActivity() {
                 PatientHomeScreen(vm = vm, onOpen = { title ->
                     when (title) {
                         "الإشعارات" -> startActivity(Intent(this, NotificationsActivity::class.java))
+                        "المساعد" -> startActivity(
+                            FlutterActivity.withNewEngine()
+                                .initialRoute("/patient-ai-assistant")
+                                .build(this)
+                        )
                         "حسابي" -> startActivity(Intent(this, PatientProfileActivity::class.java))
                         "حجوزاتي" -> startActivity(Intent(this, MyAppointmentsActivity::class.java))
                         "متابعة الدور" -> {
