@@ -1,0 +1,15 @@
+create index if not exists "IX_Appointments_ClinicId" on public."Appointments" ("ClinicId");
+create index if not exists "IX_Appointments_ClinicServiceId" on public."Appointments" ("ClinicServiceId");
+create index if not exists "IX_ClinicReviews_PatientId" on public."ClinicReviews" ("PatientId");
+create index if not exists "IX_ClinicServices_ClinicId" on public."ClinicServices" ("ClinicId");
+create index if not exists "IX_ClinicSubscriptions_ClinicId" on public."ClinicSubscriptions" ("ClinicId");
+create index if not exists "IX_ClinicSubscriptions_SubscriptionPlanId" on public."ClinicSubscriptions" ("SubscriptionPlanId");
+create index if not exists "IX_FavoriteClinics_ClinicId" on public."FavoriteClinics" ("ClinicId");
+create index if not exists "IX_MedicalRecords_ClinicId" on public."MedicalRecords" ("ClinicId");
+create index if not exists "IX_MedicalRecords_DoctorId" on public."MedicalRecords" ("DoctorId");
+create index if not exists "IX_MedicalRecords_PatientId" on public."MedicalRecords" ("PatientId");
+create index if not exists "IX_Payments_ClinicSubscriptionId" on public."Payments" ("ClinicSubscriptionId");
+create index if not exists "IX_PrescriptionItems_PrescriptionId" on public."PrescriptionItems" ("PrescriptionId");
+create index if not exists "IX_Prescriptions_DoctorId" on public."Prescriptions" ("DoctorId");
+create index if not exists "IX_Prescriptions_MedicalRecordId" on public."Prescriptions" ("MedicalRecordId");
+create index if not exists "IX_Prescriptions_PatientId" on public."Prescriptions" ("PatientId");
