@@ -21,7 +21,10 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.myapplication.R
+import com.example.myapplication.data.repository.ClinicMockRepository
 import com.example.myapplication.presentation.components.*
+import com.example.myapplication.presentation.screens.clinic.ClinicDashboardActivity
+import com.example.myapplication.presentation.screens.patient.PatientHomeActivity
 import com.example.myapplication.presentation.viewmodels.LoginViewModel
 import com.example.myapplication.ui.theme.*
 
@@ -37,9 +40,26 @@ class LoginActivity : ComponentActivity() {
                     onForgotPassword = {
                         startActivity(Intent(this, ForgotPasswordActivity::class.java))
                     },
+                    onClinicLogin = { identifier, password ->
+                        val clinic = ClinicMockRepository.findByIdentifier(this, identifier)
+                        if (clinic == null) {
+                            false
+                        } else {
+                            if (clinic.password == password) {
+                                startActivity(Intent(this, ClinicDashboardActivity::class.java))
+                                finish()
+                            } else {
+                                Toast.makeText(this, "Incorrect password", Toast.LENGTH_SHORT).show()
+                            }
+                            true
+                        }
+                    },
                     onValid = { session ->
-                        if (session.role == AccountRole.Patient) startActivity(Intent(this, com.example.myapplication.presentation.screens.patient.PatientHomeActivity::class.java))
-                        else Toast.makeText(this, "واجهة العيادة قيد التطوير", Toast.LENGTH_SHORT).show()
+                        when (session.role) {
+                            AccountRole.Patient -> startActivity(Intent(this, PatientHomeActivity::class.java))
+                            AccountRole.Clinic -> startActivity(Intent(this, ClinicDashboardActivity::class.java))
+                        }
+                        finish()
                     }
                 )
             }
@@ -52,6 +72,7 @@ fun LoginScreen(
     onBack: () -> Unit,
     onRegister: () -> Unit,
     onForgotPassword: () -> Unit,
+    onClinicLogin: (String, String) -> Boolean,
     onValid: (AuthSession) -> Unit,
     vm: LoginViewModel = viewModel()
 ) {
@@ -92,7 +113,16 @@ fun LoginScreen(
                         }
                         if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                         vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                        AppButton("تسجيل الدخول", { vm.login() }, Modifier.fillMaxWidth(), enabled = !vm.loading)
+                        AppButton(
+                            "تسجيل الدخول",
+                            {
+                                if (vm.validate() && !onClinicLogin(vm.identifier, vm.password)) {
+                                    vm.login()
+                                }
+                            },
+                            Modifier.fillMaxWidth(),
+                            enabled = !vm.loading
+                        )
                     }
                 }
             }

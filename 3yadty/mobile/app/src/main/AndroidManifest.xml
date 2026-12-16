@@ -16,6 +16,11 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.MyApplication">
+
+        <meta-data
+            android:name="com.google.android.geo.API_KEY"
+            android:value="${MAPS_API_KEY}" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -24,24 +29,30 @@
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-    <activity android:name=".presentation.screens.auth.WelcomeActivity" android:exported="false" /><activity android:name=".presentation.screens.auth.AccountTypeActivity" android:exported="false" /><activity android:name=".presentation.screens.auth.LoginActivity" android:exported="false" android:windowSoftInputMode="adjustResize" /><activity android:name=".presentation.screens.auth.PatientRegistrationActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
-    <activity android:name=".presentation.screens.auth.ClinicRegistrationActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
-    <activity android:name=".presentation.screens.auth.ForgotPasswordActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
-    <activity android:name=".presentation.screens.patient.PatientHomeActivity" android:exported="false" />
-    <activity android:name=".presentation.screens.patient.ClinicSearchActivity" android:exported="false" />
-    <activity android:name=".presentation.screens.patient.ClinicDetailsActivity" android:exported="false" />
-    <activity android:name=".presentation.screens.patient.BookAppointmentActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
-    <activity android:name=".presentation.screens.patient.BookingConfirmationActivity" android:exported="false" />
-    <activity android:name=".presentation.screens.patient.MyAppointmentsActivity" android:exported="false" />
-    <activity android:name=".presentation.screens.patient.LiveQueueActivity" android:exported="false" />
-    <activity android:name=".presentation.screens.patient.PatientProfileActivity" android:exported="false" />
-    <activity android:name=".presentation.screens.patient.EditPatientProfileActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
-    <activity android:name=".presentation.screens.patient.FavoritesActivity" android:exported="false" />
-    <activity android:name=".presentation.screens.patient.ReviewActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
-    </application>
 
+        <activity android:name=".presentation.screens.auth.WelcomeActivity" android:exported="false" />
+        <activity android:name=".presentation.screens.auth.AccountTypeActivity" android:exported="false" />
+        <activity android:name=".presentation.screens.auth.LoginActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".presentation.screens.auth.PatientRegistrationActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".presentation.screens.auth.ClinicRegistrationActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".presentation.screens.auth.ForgotPasswordActivity" android:exported="false" />
+
+        <activity android:name=".presentation.screens.patient.PatientHomeActivity" android:exported="false" />
+        <activity android:name=".presentation.screens.patient.ClinicSearchActivity" android:exported="false" />
+        <activity android:name=".presentation.screens.patient.ClinicDetailsActivity" android:exported="false" />
+        <activity android:name=".presentation.screens.patient.BookAppointmentActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".presentation.screens.patient.BookingConfirmationActivity" android:exported="false" />
+        <activity android:name=".presentation.screens.patient.MyAppointmentsActivity" android:exported="false" />
+        <activity android:name=".presentation.screens.patient.LiveQueueActivity" android:exported="false" />
+        <activity android:name=".presentation.screens.patient.PatientProfileActivity" android:exported="false" />
+        <activity android:name=".presentation.screens.patient.EditPatientProfileActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".presentation.screens.patient.FavoritesActivity" android:exported="false" />
+        <activity android:name=".presentation.screens.patient.ReviewActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+
+        <activity android:name=".presentation.screens.clinic.ClinicDashboardActivity" android:exported="false" />
+        <activity android:name=".presentation.screens.clinic.AppointmentManagementActivity" android:exported="false" />
+    </application>
 </manifest>

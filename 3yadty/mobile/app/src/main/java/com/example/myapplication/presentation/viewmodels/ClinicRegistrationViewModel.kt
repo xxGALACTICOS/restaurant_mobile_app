@@ -14,6 +14,9 @@ class ClinicRegistrationViewModel : ViewModel() {
     var confirmPassword by mutableStateOf("")
     var specialization by mutableStateOf("")
     var imageUri by mutableStateOf<String?>(null)
+    var selectedLatitude by mutableStateOf<Double?>(null)
+    var selectedLongitude by mutableStateOf<Double?>(null)
+    var selectedAddress by mutableStateOf("")
     var errors by mutableStateOf<Map<String, String>>(emptyMap())
         private set
 
