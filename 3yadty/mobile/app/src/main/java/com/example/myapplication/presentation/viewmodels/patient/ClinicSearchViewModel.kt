@@ -1,8 +1,8 @@
 package com.example.myapplication.presentation.viewmodels.patient
 
 import androidx.compose.runtime.*
+import com.example.myapplication.data.repository.PatientRepositories
 import androidx.lifecycle.ViewModel
-import com.example.myapplication.data.repository.MockClinics
 import com.example.myapplication.domain.models.ClinicSummary
 
 data class ClinicFilters(
@@ -22,7 +22,7 @@ class ClinicSearchViewModel : ViewModel() {
     val specialties = listOf("الكل", "أمراض جلدية", "طب الأسنان", "طب الأطفال", "أمراض القلب", "الباطنة", "العظام")
 
     fun results(f: ClinicFilters = filters): List<ClinicSummary> {
-        val matches = MockClinics.items.filter {
+        val matches = PatientRepositories.clinics.items.filter {
             (f.specialty == "الكل" || it.specialty == f.specialty) &&
             listOf(it.name, it.doctor, it.specialty, it.area).any { text -> text.contains(query.trim(), true) } &&
             it.price <= f.maxPrice && it.distance <= f.maxDistance &&

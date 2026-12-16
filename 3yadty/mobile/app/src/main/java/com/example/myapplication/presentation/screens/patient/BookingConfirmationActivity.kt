@@ -2,6 +2,9 @@ package com.example.myapplication.presentation.screens.patient
 
 import android.content.Intent
 import android.os.Bundle
+import com.example.myapplication.data.repository.PatientRepositories
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -13,6 +16,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import com.example.myapplication.data.repository.*
 import com.example.myapplication.domain.models.*
 import com.example.myapplication.presentation.components.*
@@ -22,8 +26,8 @@ class BookingConfirmationActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val booking = MockBookings.items.find { it.reference == intent.getStringExtra("reference") }
-        val clinic = MockClinics.items.find { it.id == booking?.clinicId }
+        val booking = PatientRepositories.bookings.items.find { it.reference == intent.getStringExtra("reference") }
+        val clinic = PatientRepositories.clinics.items.find { it.id == booking?.clinicId }
         if (booking == null || clinic == null) { finish(); return }
         setContent {
             MyApplicationTheme {
@@ -46,7 +50,7 @@ fun BookingConfirmationScreen(booking: PatientBooking, clinic: ClinicSummary, on
             AppCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(Dimens.Small)) {
-                    Text("✓", color = Success, style = MaterialTheme.typography.displayLarge)
+                    Icon(Icons.Outlined.CheckCircle, "تم الحجز", modifier = Modifier.size(56.dp), tint = Success)
                     Text("تم الحجز التجريبي بنجاح", style = MaterialTheme.typography.headlineMedium)
                     Text("لم يتم إرسال الحجز إلى العيادة")
                 }

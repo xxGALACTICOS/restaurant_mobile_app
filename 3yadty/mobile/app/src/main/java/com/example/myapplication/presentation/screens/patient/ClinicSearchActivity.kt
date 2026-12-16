@@ -1,6 +1,9 @@
 package com.example.myapplication.presentation.screens.patient
 
 import android.os.Bundle
+import com.example.myapplication.data.repository.PatientRepositories
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -34,8 +37,8 @@ class ClinicSearchActivity : ComponentActivity() {
                     vm.query = intent.getStringExtra("query").orEmpty()
                     vm.filters = vm.filters.copy(specialty = intent.getStringExtra("specialty") ?: "الكل")
                 }
-                ClinicSearchScreen(vm, onHome = { finish() }, onOpen = {
-                    val clinic = com.example.myapplication.data.repository.MockClinics.items.find { clinic -> clinic.name == it }; if (it == "حجوزاتي") startActivity(Intent(this, MyAppointmentsActivity::class.java)) else if (clinic != null) startActivity(Intent(this, ClinicDetailsActivity::class.java).putExtra("clinic_id", clinic.id)) else Toast.makeText(this, "سيتم تنفيذ: " + it, Toast.LENGTH_SHORT).show()
+                ClinicSearchScreen(vm, initialFilters = intent.getBooleanExtra("show_filters", false), onHome = { finish() }, onOpen = {
+                    val clinic = PatientRepositories.clinics.items.find { clinic -> clinic.name == it }; if (it == "حسابي") startActivity(Intent(this, PatientProfileActivity::class.java)) else if (it == "حجوزاتي") startActivity(Intent(this, MyAppointmentsActivity::class.java)) else if (clinic != null) startActivity(Intent(this, ClinicDetailsActivity::class.java).putExtra("clinic_id", clinic.id)) else Toast.makeText(this, "سيتم تنفيذ: " + it, Toast.LENGTH_SHORT).show()
                 })
             }
         }
@@ -44,15 +47,15 @@ class ClinicSearchActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ClinicSearchScreen(vm: ClinicSearchViewModel, onHome: () -> Unit, onOpen: (String) -> Unit) {
-    var showFilters by remember { mutableStateOf(false) }
+fun ClinicSearchScreen(vm: ClinicSearchViewModel, onHome: () -> Unit, onOpen: (String) -> Unit, initialFilters: Boolean = false) {
+    var showFilters by remember { mutableStateOf(initialFilters) }
     val results = vm.results()
     Scaffold(bottomBar = {
         NavigationBar {
             listOf("الرئيسية", "العيادات", "حجوزاتي", "المساعد", "حسابي").forEachIndexed { i, label ->
                 NavigationBarItem(selected = i == 1, onClick = {
                     if (i == 0) onHome() else if (i != 1) onOpen(label)
-                }, icon = { Text(listOf("⌂", "⌕", "▤", "✦", "○")[i]) }, label = { Text(label) })
+                }, icon = { Icon(patientNavIcons[i], null) }, label = { Text(label) })
             }
         }
     }) { padding ->

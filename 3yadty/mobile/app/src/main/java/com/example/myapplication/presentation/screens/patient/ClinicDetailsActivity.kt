@@ -3,6 +3,8 @@ package com.example.myapplication.presentation.screens.patient
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import com.example.myapplication.presentation.viewmodels.patient.PatientDataViewModel
+import com.example.myapplication.data.repository.PatientRepositories
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -12,11 +14,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import com.example.myapplication.data.repository.MockClinics
 import com.example.myapplication.domain.models.ClinicSummary
 import com.example.myapplication.presentation.components.*
 import com.example.myapplication.ui.theme.*
@@ -25,7 +28,7 @@ class ClinicDetailsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val clinic = MockClinics.items.find { it.id == intent.getIntExtra("clinic_id", -1) }
+        val clinic = PatientRepositories.clinics.items.find { it.id == intent.getIntExtra("clinic_id", -1) }
         if (clinic == null) {
             finish()
             return
@@ -50,15 +53,15 @@ class ClinicDetailsActivity : ComponentActivity() {
 }
 
 @Composable
-fun ClinicDetailsScreen(clinic: ClinicSummary, onBack: () -> Unit, onDirections: () -> Unit, onCall: () -> Unit, onBook: () -> Unit) {
-    var favorite by rememberSaveable { mutableStateOf(false) }
+fun ClinicDetailsScreen(clinic: ClinicSummary, onBack: () -> Unit, onDirections: () -> Unit, onCall: () -> Unit, onBook: () -> Unit, dataVm: PatientDataViewModel = androidx.lifecycle.viewmodel.compose.viewModel()) {
+    val favorite = dataVm.isFavorite(clinic.id)
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             Column(Modifier.statusBarsPadding()) {
                 AppTopBar("تفاصيل العيادة", onBack = onBack, actions = {
-                    TextButton(onClick = { favorite = !favorite }) {
-                        Text(if (favorite) "♥" else "♡", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.headlineMedium)
+                    IconButton(onClick = { dataVm.toggleFavorite(clinic.id) }) {
+                        Icon(if (favorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder, if (favorite) "إزالة من المفضلة" else "إضافة للمفضلة", tint = MaterialTheme.colorScheme.error)
                     }
                 })
             }
@@ -116,7 +119,13 @@ fun ClinicDetailsScreen(clinic: ClinicSummary, onBack: () -> Unit, onDirections:
             AppCard(Modifier.fillMaxWidth()) {
                 Text("آراء المرضى", style = MaterialTheme.typography.titleLarge)
                 Text("★ ${clinic.rating} — تقييم تجريبي")
-                Text("سيتم عرض آراء المرضى بعد الربط بالخادم.")
+                val reviews = dataVm.clinicReviews(clinic.id)
+                if (reviews.isEmpty()) Text("لا توجد تقييمات محلية بعد")
+                reviews.forEach { review ->
+                    HorizontalDivider()
+                    Text("تقييم محلي: ${review.rating}/5")
+                    if (review.comment.isNotBlank()) Text(review.comment)
+                }
             }
         }
     }

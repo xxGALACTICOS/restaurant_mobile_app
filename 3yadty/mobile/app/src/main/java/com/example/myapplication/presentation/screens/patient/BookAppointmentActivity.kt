@@ -2,6 +2,7 @@ package com.example.myapplication.presentation.screens.patient
 
 import android.content.Intent
 import android.os.Bundle
+import com.example.myapplication.data.repository.PatientRepositories
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -12,9 +13,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.myapplication.data.repository.MockClinics
 import com.example.myapplication.domain.models.*
 import com.example.myapplication.presentation.components.*
 import com.example.myapplication.presentation.viewmodels.patient.BookingViewModel
@@ -24,7 +25,7 @@ class BookAppointmentActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val clinic = MockClinics.items.find { it.id == intent.getIntExtra("clinic_id", -1) }
+        val clinic = PatientRepositories.clinics.items.find { it.id == intent.getIntExtra("clinic_id", -1) }
         if (clinic == null) { finish(); return }
         setContent {
             MyApplicationTheme {
@@ -39,19 +40,21 @@ class BookAppointmentActivity : ComponentActivity() {
 
 @Composable
 fun BookAppointmentScreen(clinic: ClinicSummary, onBack: () -> Unit, onConfirmed: (PatientBooking) -> Unit, vm: BookingViewModel = viewModel()) {
+    LaunchedEffect(vm.confirmed) { vm.confirmed?.let(onConfirmed) }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = { Column(Modifier.statusBarsPadding()) { AppTopBar("حجز موعد", onBack = onBack) } },
         bottomBar = {
             Surface {
-                AppButton("تأكيد الحجز — ${clinic.price} ج.م", { vm.confirm(clinic)?.let(onConfirmed) },
-                    Modifier.fillMaxWidth().navigationBarsPadding().padding(Dimens.Medium))
+                AppButton("تأكيد الحجز — ${clinic.price} ج.م", { vm.confirm(clinic) },
+                    Modifier.fillMaxWidth().navigationBarsPadding().padding(Dimens.Medium), enabled = !vm.loading)
             }
         }
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).imePadding().verticalScroll(rememberScrollState()).padding(Dimens.Medium),
             verticalArrangement = Arrangement.spacedBy(Dimens.Medium)) {
             AppBadge("حجز تجريبي")
+            if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
             AppCard(Modifier.fillMaxWidth()) {
                 Text(clinic.doctor, style = MaterialTheme.typography.titleLarge)
                 Text("${clinic.specialty} • ${clinic.area}")

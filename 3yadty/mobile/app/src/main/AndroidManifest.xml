@@ -38,6 +38,10 @@
     <activity android:name=".presentation.screens.patient.BookingConfirmationActivity" android:exported="false" />
     <activity android:name=".presentation.screens.patient.MyAppointmentsActivity" android:exported="false" />
     <activity android:name=".presentation.screens.patient.LiveQueueActivity" android:exported="false" />
+    <activity android:name=".presentation.screens.patient.PatientProfileActivity" android:exported="false" />
+    <activity android:name=".presentation.screens.patient.EditPatientProfileActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+    <activity android:name=".presentation.screens.patient.FavoritesActivity" android:exported="false" />
+    <activity android:name=".presentation.screens.patient.ReviewActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
     </application>
 
 </manifest>

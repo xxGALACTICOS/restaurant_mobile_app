@@ -2,6 +2,10 @@ package com.example.myapplication.presentation.screens.patient
 
 import android.content.Intent
 import android.os.Bundle
+import com.example.myapplication.presentation.viewmodels.patient.PatientDataViewModel
+import com.example.myapplication.data.repository.PatientRepositories
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -26,7 +30,7 @@ class MyAppointmentsActivity : ComponentActivity() {
                 MyAppointmentsScreen(
                     onTrack = { startActivity(Intent(this, LiveQueueActivity::class.java).putExtra("reference", it.reference)) },
                     onDetails = { startActivity(Intent(this, ClinicDetailsActivity::class.java).putExtra("clinic_id", it.clinicId)) },
-                    onReview = { Toast.makeText(this, "سيتم تنفيذ التقييمات لاحقاً", Toast.LENGTH_SHORT).show() },
+                    onReview = { startActivity(Intent(this, ReviewActivity::class.java).putExtra("reference", it.reference)) },
                     onHome = { startActivity(Intent(this, PatientHomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)); finish() },
                     onSearch = { startActivity(Intent(this, ClinicSearchActivity::class.java)); finish() }
                 )
@@ -36,20 +40,20 @@ class MyAppointmentsActivity : ComponentActivity() {
 }
 
 @Composable
-fun MyAppointmentsScreen(onTrack: (PatientBooking) -> Unit, onDetails: (PatientBooking) -> Unit, onReview: () -> Unit, onHome: () -> Unit, onSearch: () -> Unit) {
+fun MyAppointmentsScreen(onTrack: (PatientBooking) -> Unit, onDetails: (PatientBooking) -> Unit, onReview: (PatientBooking) -> Unit, onHome: () -> Unit, onSearch: () -> Unit, dataVm: PatientDataViewModel = androidx.lifecycle.viewmodel.compose.viewModel()) {
     var tab by remember { mutableIntStateOf(0) }
     var pendingCancel by remember { mutableStateOf<PatientBooking?>(null) }
     val statuses = listOf("Upcoming", "Completed", "Cancelled")
     val labels = listOf("القادمة", "المكتملة", "الملغاة")
-    val bookings = MockBookings.items
+    val bookings = dataVm.bookingItems
     val filtered = bookings.filter { it.status == statuses[tab] }
     Scaffold(containerColor = MaterialTheme.colorScheme.background,
         topBar = { Column(Modifier.statusBarsPadding()) { AppTopBar("حجوزاتي", onBack = onHome) } },
         bottomBar = {
             NavigationBar {
-                NavigationBarItem(false, onHome, icon = { Text("⌂") }, label = { Text("الرئيسية") })
-                NavigationBarItem(false, onSearch, icon = { Text("⌕") }, label = { Text("العيادات") })
-                NavigationBarItem(true, {}, icon = { Text("▤") }, label = { Text("حجوزاتي") })
+                NavigationBarItem(false, onHome, icon = { Icon(Icons.Outlined.Home, null) }, label = { Text("الرئيسية") })
+                NavigationBarItem(false, onSearch, icon = { Icon(Icons.Outlined.Search, null) }, label = { Text("العيادات") })
+                NavigationBarItem(true, {}, icon = { Icon(Icons.Outlined.CalendarMonth, null) }, label = { Text("حجوزاتي") })
             }
         }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(Dimens.Medium), verticalArrangement = Arrangement.spacedBy(Dimens.Small)) {
@@ -62,7 +66,7 @@ fun MyAppointmentsScreen(onTrack: (PatientBooking) -> Unit, onDetails: (PatientB
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Dimens.Small)) {
                 if (filtered.isEmpty()) item { Text("لا توجد حجوزات في هذه القائمة") }
                 items(filtered, key = { it.reference }) { booking ->
-                    val clinic = MockClinics.items.find { it.id == booking.clinicId }
+                    val clinic = dataVm.clinicItems.find { it.id == booking.clinicId }
                     AppCard(Modifier.fillMaxWidth()) {
                         Text(clinic?.doctor ?: "العيادة", style = MaterialTheme.typography.titleLarge)
                         Text("${booking.date} • ${booking.period}")
@@ -77,7 +81,7 @@ fun MyAppointmentsScreen(onTrack: (PatientBooking) -> Unit, onDetails: (PatientB
                         } else if (booking.status == "Completed") {
                             Row(horizontalArrangement = Arrangement.spacedBy(Dimens.Small)) {
                                 AppButton("عرض التفاصيل", { onDetails(booking) }, Modifier.weight(1f), outlined = true)
-                                AppButton("اكتب تقييم", onReview, Modifier.weight(1f))
+                                AppButton(if (dataVm.hasReview(booking.reference)) "تم التقييم" else "اكتب تقييم", { onReview(booking) }, Modifier.weight(1f), enabled = !dataVm.hasReview(booking.reference))
                             }
                         }
                     }
@@ -88,7 +92,7 @@ fun MyAppointmentsScreen(onTrack: (PatientBooking) -> Unit, onDetails: (PatientB
     pendingCancel?.let { booking ->
         AlertDialog(onDismissRequest = { pendingCancel = null }, title = { Text("إلغاء الحجز") },
             text = { Text("هل تريد إلغاء هذا الحجز التجريبي؟") },
-            confirmButton = { TextButton(onClick = { MockBookings.cancel(booking.reference); pendingCancel = null }) { Text("تأكيد الإلغاء") } },
+            confirmButton = { TextButton(onClick = { dataVm.cancelBooking(booking.reference); pendingCancel = null }) { Text("تأكيد الإلغاء") } },
             dismissButton = { TextButton(onClick = { pendingCancel = null }) { Text("رجوع") } })
     }
 }

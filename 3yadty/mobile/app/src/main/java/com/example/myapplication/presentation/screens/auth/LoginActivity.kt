@@ -12,6 +12,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import com.example.myapplication.domain.repository.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,8 +37,9 @@ class LoginActivity : ComponentActivity() {
                     onForgotPassword = {
                         startActivity(Intent(this, ForgotPasswordActivity::class.java))
                     },
-                    onValid = {
-                        startActivity(Intent(this, com.example.myapplication.presentation.screens.patient.PatientHomeActivity::class.java))
+                    onValid = { session ->
+                        if (session.role == AccountRole.Patient) startActivity(Intent(this, com.example.myapplication.presentation.screens.patient.PatientHomeActivity::class.java))
+                        else Toast.makeText(this, "واجهة العيادة قيد التطوير", Toast.LENGTH_SHORT).show()
                     }
                 )
             }
@@ -49,9 +52,10 @@ fun LoginScreen(
     onBack: () -> Unit,
     onRegister: () -> Unit,
     onForgotPassword: () -> Unit,
-    onValid: () -> Unit,
+    onValid: (AuthSession) -> Unit,
     vm: LoginViewModel = viewModel()
 ) {
+    LaunchedEffect(vm.session) { vm.session?.let(onValid) }
     Surface(color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(Dimens.Medium)) {
             AppTopBar("", onBack = onBack, actions = {
@@ -86,7 +90,9 @@ fun LoginScreen(
                             }
                             TextButton(onClick = onForgotPassword) { Text("نسيت كلمة المرور؟") }
                         }
-                        AppButton("تسجيل الدخول", { if (vm.validate()) onValid() }, Modifier.fillMaxWidth())
+                        if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        AppButton("تسجيل الدخول", { vm.login() }, Modifier.fillMaxWidth(), enabled = !vm.loading)
                     }
                 }
             }

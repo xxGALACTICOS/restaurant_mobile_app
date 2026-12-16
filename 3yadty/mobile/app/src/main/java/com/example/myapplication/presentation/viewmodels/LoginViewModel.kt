@@ -2,8 +2,30 @@ package com.example.myapplication.presentation.viewmodels
 
 import androidx.compose.runtime.*
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import com.example.myapplication.domain.repository.*
+import com.example.myapplication.data.repository.MockAuthRepository
 
-class LoginViewModel : ViewModel() {
+class LoginViewModel(private val repository: AuthRepository = MockAuthRepository) : ViewModel() {
+    var session by mutableStateOf<AuthSession?>(null)
+        private set
+    var loading by mutableStateOf(false)
+        private set
+    var error by mutableStateOf<String?>(null)
+        private set
+    fun login() {
+        if (loading || !validate()) return
+        loading = true
+        error = null
+        viewModelScope.launch {
+            try { session = repository.login(identifier.trim(), password); password = "" }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { error = "تعذر تسجيل الدخول" }
+            finally { loading = false }
+        }
+    }
     var identifier by mutableStateOf("")
     var password by mutableStateOf("")
     var rememberMe by mutableStateOf(false)
