@@ -33,7 +33,7 @@ class LoginActivity : ComponentActivity() {
                     onBack = { finish() },
                     onRegister = { startActivity(Intent(this, AccountTypeActivity::class.java)) },
                     onForgotPassword = {
-                        startActivity(Intent(this, AuthPendingActivity::class.java).putExtra("destination", "استعادة كلمة المرور"))
+                        startActivity(Intent(this, ForgotPasswordActivity::class.java))
                     },
                     onValid = {
                         Toast.makeText(this, "البيانات صحيحة مبدئياً - لم يتم الربط بالخادم بعد", Toast.LENGTH_LONG).show()

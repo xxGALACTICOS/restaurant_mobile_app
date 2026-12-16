@@ -29,7 +29,7 @@ class AccountTypeActivity : ComponentActivity() {
         setContent {
             MyApplicationTheme {
                 AccountTypeScreen(onBack = { finish() }, onContinue = { type ->
-                    startActivity(Intent(this, AuthPendingActivity::class.java).putExtra("account_type", type).putExtra("destination", "إنشاء حساب"))
+                    if (type == "patient") startActivity(Intent(this, PatientRegistrationActivity::class.java)) else startActivity(Intent(this, ClinicRegistrationActivity::class.java))
                 })
             }
         }

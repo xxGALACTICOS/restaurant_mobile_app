@@ -28,6 +28,9 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-    <activity android:name=".presentation.screens.auth.WelcomeActivity" android:exported="false" /><activity android:name=".presentation.screens.auth.AccountTypeActivity" android:exported="false" /><activity android:name=".presentation.screens.auth.AuthPendingActivity" android:exported="false" /><activity android:name=".presentation.screens.auth.LoginActivity" android:exported="false" android:windowSoftInputMode="adjustResize" /></application>
+    <activity android:name=".presentation.screens.auth.WelcomeActivity" android:exported="false" /><activity android:name=".presentation.screens.auth.AccountTypeActivity" android:exported="false" /><activity android:name=".presentation.screens.auth.LoginActivity" android:exported="false" android:windowSoftInputMode="adjustResize" /><activity android:name=".presentation.screens.auth.PatientRegistrationActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+    <activity android:name=".presentation.screens.auth.ClinicRegistrationActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+    <activity android:name=".presentation.screens.auth.ForgotPasswordActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+    </application>
 
 </manifest>
