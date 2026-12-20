@@ -1,10 +1,28 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
-import '../theme/clinic_theme.dart';
 import '../navigation/clinic_navigation.dart';
+import '../services/agent_chat_service.dart';
+import '../services/agent_config.dart';
+import '../theme/clinic_theme.dart';
+import 'agent_conversation_screen.dart';
 
 class ClinicAiAssistantScreen extends StatefulWidget {
-  const ClinicAiAssistantScreen({super.key});
+  const ClinicAiAssistantScreen({
+    super.key,
+    this.config = const AgentConfig(
+      role: AgentRole.doctor,
+      userId: AgentConfig.defaultDoctorUserId,
+      clinicId: AgentConfig.defaultClinicId,
+    ),
+    this.client,
+    this.autoLoadHistory = true,
+  });
+
+  final AgentConfig config;
+  final AgentChatClient? client;
+  final bool autoLoadHistory;
 
   @override
   State<ClinicAiAssistantScreen> createState() =>
@@ -13,41 +31,295 @@ class ClinicAiAssistantScreen extends StatefulWidget {
 
 class _ClinicAiAssistantScreenState extends State<ClinicAiAssistantScreen> {
   final TextEditingController _messageController = TextEditingController();
-  final List<String> _messages = [
-    'حلل إيرادات الشهر الحالي وليه وقت الانتظار زاد النهارده؟',
-  ];
+  final ScrollController _scrollController = ScrollController();
+
+  late final AgentChatClient _client;
+  late AgentConfig _config;
+  final List<ConversationMessage> _messages = [];
+  List<SavedConversation> _savedSessions = const [];
+
+  StreamSubscription<AgentStreamEvent>? _activeStream;
+  String? _sessionId;
+  bool _isStreaming = false;
+  bool _isLoadingHistory = false;
+  int _messageSeq = 0;
+
   String _actionState = '';
   bool _showActionCard = true;
 
   @override
+  void initState() {
+    super.initState();
+    _client = widget.client ?? HttpAgentChatClient();
+    _config = widget.config;
+    if (widget.autoLoadHistory) {
+      unawaited(_loadSavedHistory(restoreLatest: true));
+    }
+  }
+
+  @override
   void dispose() {
+    _activeStream?.cancel();
     _messageController.dispose();
+    _scrollController.dispose();
     super.dispose();
   }
 
-  void _sendMessage() {
-    final message = _messageController.text.trim();
-    if (message.isEmpty) return;
+  String _nextId() => 'c_msg_${++_messageSeq}';
+
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scrollController.hasClients) return;
+      _scrollController.animateTo(
+        _scrollController.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOut,
+      );
+    });
+  }
+
+  Future<void> _loadSavedHistory({required bool restoreLatest}) async {
+    if (!mounted) return;
+    setState(() => _isLoadingHistory = true);
+    try {
+      final sessions = await _client.listSessions(config: _config);
+      if (!mounted) return;
+      setState(() => _savedSessions = sessions);
+
+      if (restoreLatest && sessions.isNotEmpty && _sessionId == null) {
+        final latest = sessions.first;
+        if (latest.messageCount > 0) {
+          await _selectSavedConversation(latest);
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _isLoadingHistory = false);
+    }
+  }
+
+  Future<void> _selectSavedConversation(SavedConversation conversation) async {
+    await _activeStream?.cancel();
+    _activeStream = null;
+    if (!mounted) return;
+
+    setState(() => _isLoadingHistory = true);
+    try {
+      final saved = await _client.getSessionMessages(
+        sessionId: conversation.sessionId,
+        config: _config,
+      );
+      if (!mounted) return;
+      setState(() {
+        _isStreaming = false;
+        _sessionId = conversation.sessionId;
+        _messages
+          ..clear()
+          ..addAll(saved.map(ConversationMessage.fromSaved));
+      });
+      _scrollToBottom();
+    } finally {
+      if (mounted) setState(() => _isLoadingHistory = false);
+    }
+  }
+
+  Future<void> _deleteSavedConversation(SavedConversation conversation) async {
+    await _client.resetSession(
+      sessionId: conversation.sessionId,
+      config: _config,
+    );
+    if (!mounted) return;
+    final wasActive = _sessionId == conversation.sessionId;
+    setState(() {
+      _savedSessions = _savedSessions
+          .where((s) => s.sessionId != conversation.sessionId)
+          .toList();
+      if (wasActive) {
+        _sessionId = null;
+        _messages.clear();
+      }
+    });
+  }
+
+  Future<void> _openHistorySheet() async {
+    final sessions = await _client.listSessions(config: _config);
+    if (!mounted) return;
+    setState(() => _savedSessions = sessions);
+    await showConversationHistorySheet(
+      context: context,
+      conversations: _savedSessions,
+      activeSessionId: _sessionId,
+      onSelect: (conv) => unawaited(_selectSavedConversation(conv)),
+      onDelete: (conv) => unawaited(_deleteSavedConversation(conv)),
+      onStartNew: () => unawaited(_startNewChat()),
+    );
+  }
+
+  Future<void> _switchStaffRole(AgentRole role) async {
+    if (role == _config.role || _isStreaming) return;
+    await _startNewChat(newRole: role);
+    if (widget.autoLoadHistory) {
+      await _loadSavedHistory(restoreLatest: true);
+    }
+  }
+
+  Future<void> _startNewChat({AgentRole? newRole}) async {
+    await _activeStream?.cancel();
+    _activeStream = null;
 
     setState(() {
-      _messages.add(message);
-      _messageController.clear();
+      _isStreaming = false;
+      _sessionId = null;
+      _messages.clear();
+      if (newRole != null) {
+        _config = _config.copyWith(
+          role: newRole,
+          clinicId: _config.clinicId ?? AgentConfig.defaultClinicId,
+        );
+      }
     });
+  }
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text(
-          'تم عرض السؤال محليًا. الردود هنا تجريبية وليست متصلة بخدمة ذكاء اصطناعي.',
+  void _stopStreaming() {
+    _activeStream?.cancel();
+    _activeStream = null;
+    if (!mounted) return;
+    setState(() {
+      _isStreaming = false;
+      if (_messages.isNotEmpty && _messages.last.isStreaming) {
+        final last = _messages.last;
+        _messages[_messages.length - 1] = last.copyWith(
+          isStreaming: false,
+          text: last.text.isEmpty ? 'تم إيقاف الرد.' : last.text,
+        );
+      }
+    });
+  }
+
+  void _sendMessage([String? suggested]) {
+    final message = (suggested ?? _messageController.text).trim();
+    if (message.isEmpty || _isStreaming) return;
+
+    final assistantId = _nextId();
+    setState(() {
+      _messageController.clear();
+      _isStreaming = true;
+      _messages.add(
+        ConversationMessage(id: _nextId(), text: message, isUser: true),
+      );
+      _messages.add(
+        ConversationMessage(
+          id: assistantId,
+          text: '',
+          isUser: false,
+          isStreaming: true,
         ),
-      ),
-    );
+      );
+    });
+    _scrollToBottom();
+
+    _activeStream = _client
+        .streamChat(
+          message: message,
+          sessionId: _sessionId,
+          config: _config,
+        )
+        .listen(
+          (event) {
+            if (!mounted) return;
+            _handleEvent(assistantId, event);
+          },
+          onError: (Object error) {
+            if (!mounted) return;
+            _updateAssistant(
+              assistantId,
+              (msg) => msg.copyWith(
+                text: msg.text.isEmpty
+                    ? 'حدث خطأ في الاتصال: $error'
+                    : msg.text,
+                isStreaming: false,
+                isError: msg.text.isEmpty,
+              ),
+            );
+            setState(() => _isStreaming = false);
+          },
+          onDone: () {
+            if (!mounted) return;
+            _updateAssistant(
+              assistantId,
+              (msg) =>
+                  msg.isStreaming ? msg.copyWith(isStreaming: false) : msg,
+            );
+            setState(() {
+              _isStreaming = false;
+              _activeStream = null;
+            });
+          },
+          cancelOnError: true,
+        );
+  }
+
+  void _handleEvent(String assistantId, AgentStreamEvent event) {
+    switch (event) {
+      case AgentSessionEvent(:final sessionId):
+        if (sessionId.isNotEmpty) _sessionId = sessionId;
+      case AgentToolCallEvent(:final name):
+        _updateAssistant(
+          assistantId,
+          (msg) => msg.copyWith(
+            toolCalls: msg.toolCalls.contains(name)
+                ? msg.toolCalls
+                : [...msg.toolCalls, name],
+          ),
+        );
+        _scrollToBottom();
+      case AgentDeltaEvent(:final text):
+        if (text.isEmpty) return;
+        _updateAssistant(
+          assistantId,
+          (msg) => msg.copyWith(text: msg.text + text),
+        );
+        _scrollToBottom();
+      case AgentDoneEvent(:final sessionId, :final reply, :final toolNames):
+        if (sessionId.isNotEmpty) _sessionId = sessionId;
+        _updateAssistant(
+          assistantId,
+          (msg) => msg.copyWith(
+            text: msg.text.isEmpty ? reply : msg.text,
+            isStreaming: false,
+            toolCalls: toolNames.isNotEmpty ? toolNames : msg.toolCalls,
+          ),
+        );
+        setState(() => _isStreaming = false);
+        _scrollToBottom();
+      case AgentErrorEvent(:final message):
+        _updateAssistant(
+          assistantId,
+          (msg) => msg.copyWith(
+            text: msg.text.isEmpty ? message : '${msg.text}\n\n⚠️ $message',
+            isStreaming: false,
+            isError: true,
+          ),
+        );
+        setState(() => _isStreaming = false);
+        _scrollToBottom();
+    }
+  }
+
+  void _updateAssistant(
+    String id,
+    ConversationMessage Function(ConversationMessage current) transform,
+  ) {
+    final index = _messages.lastIndexWhere((m) => m.id == id);
+    if (index == -1) return;
+    setState(() {
+      _messages[index] = transform(_messages[index]);
+    });
   }
 
   void _confirmAction() {
     setState(() {
       _showActionCard = false;
-      _actionState =
-          'تم تأكيد الإجراء محليًا (تجريبي) — لم يتم إرسال أي إشعارات فعلية.';
+      _actionState = 'تم تأكيد الإجراء.';
     });
   }
 
@@ -67,10 +339,10 @@ class _ClinicAiAssistantScreenState extends State<ClinicAiAssistantScreen> {
           onPressed: () => closeClinicFlutterScreen(context),
           icon: const Icon(Icons.arrow_forward),
         ),
-        title: const Column(
+        title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
+            const Text(
               'مساعد إدارة العيادة',
               style: TextStyle(
                 fontFamily: 'Cairo',
@@ -79,12 +351,22 @@ class _ClinicAiAssistantScreenState extends State<ClinicAiAssistantScreen> {
               ),
             ),
             Text(
-              'تحليل مالي وإدارة الدور',
-              style: TextStyle(fontSize: 11, color: ClinicTheme.muted),
+              'تحليل وإدارة العيادة • ${_config.role.labelAr}',
+              style: const TextStyle(fontSize: 11, color: ClinicTheme.muted),
             ),
           ],
         ),
         actions: [
+          IconButton(
+            tooltip: 'سجل المحادثات',
+            onPressed: _isStreaming ? null : _openHistorySheet,
+            icon: const Icon(Icons.history_rounded),
+          ),
+          IconButton(
+            tooltip: 'محادثة جديدة',
+            onPressed: _isStreaming ? null : () => _startNewChat(),
+            icon: const Icon(Icons.add_comment_outlined),
+          ),
           Container(
             margin: const EdgeInsetsDirectional.only(end: 16),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -104,36 +386,90 @@ class _ClinicAiAssistantScreenState extends State<ClinicAiAssistantScreen> {
       ),
       body: Column(
         children: [
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            decoration: const BoxDecoration(
+              color: ClinicTheme.surface,
+              border: Border(bottom: BorderSide(color: ClinicTheme.border)),
+            ),
+            child: Row(
+              children: [
+                const Text(
+                  'وضع العمل:',
+                  style: TextStyle(fontSize: 12, color: ClinicTheme.muted),
+                ),
+                const SizedBox(width: 8),
+                for (final role in const [
+                  AgentRole.doctor,
+                  AgentRole.clinic,
+                  AgentRole.nurse,
+                ])
+                  Padding(
+                    padding: const EdgeInsetsDirectional.only(end: 6),
+                    child: ChoiceChip(
+                      label: Text(role.labelAr),
+                      selected: _config.role == role,
+                      onSelected: _isStreaming
+                          ? null
+                          : (_) => _switchStaffRole(role),
+                      selectedColor: ClinicTheme.primaryContainer,
+                      labelStyle: TextStyle(
+                        fontSize: 12,
+                        color: _config.role == role
+                            ? ClinicTheme.onPrimaryContainer
+                            : ClinicTheme.text,
+                      ),
+                      side: BorderSide(
+                        color: _config.role == role
+                            ? ClinicTheme.primary
+                            : ClinicTheme.border,
+                      ),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (_isLoadingHistory)
+            const LinearProgressIndicator(
+              minHeight: 2,
+              color: ClinicTheme.primary,
+            ),
           Expanded(
             child: ListView(
+              controller: _scrollController,
               padding: const EdgeInsets.all(16),
               children: [
-                ..._messages.map((message) => _UserMessage(text: message)),
-                const SizedBox(height: 12),
-                const _ProcessingStatus(),
-                const SizedBox(height: 12),
-                const _FinancialSummaryCard(),
-                const SizedBox(height: 12),
-                if (_showActionCard)
-                  _ActionConfirmationCard(
-                    onConfirm: _confirmAction,
-                    onCancel: _cancelAction,
-                  ),
-                if (_actionState.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: ClinicTheme.successContainer,
-                      borderRadius: BorderRadius.circular(12),
+                if (_messages.isEmpty) ...[
+                  const _FinancialSummaryCard(),
+                  const SizedBox(height: 12),
+                  if (_showActionCard)
+                    _ActionConfirmationCard(
+                      onConfirm: _confirmAction,
+                      onCancel: _cancelAction,
                     ),
-                    child: Text(
-                      _actionState,
-                      style: const TextStyle(color: ClinicTheme.success),
+                  if (_actionState.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: ClinicTheme.successContainer,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        _actionState,
+                        style: const TextStyle(color: ClinicTheme.success),
+                      ),
                     ),
+                  ],
+                  const SizedBox(height: 16),
+                ] else ...[
+                  ..._messages.map(
+                    (message) => StreamingMessageBubble(message: message),
                   ),
+                  const SizedBox(height: 12),
                 ],
-                const SizedBox(height: 16),
                 const Text(
                   'مقترحات يمكنك سؤالها',
                   style: TextStyle(
@@ -147,97 +483,69 @@ class _ClinicAiAssistantScreenState extends State<ClinicAiAssistantScreen> {
                   height: 38,
                   child: ListView(
                     scrollDirection: Axis.horizontal,
-                    children: [
-                      _SuggestionChip(
-                        text: 'أكثر أوقات العيادة ازدحاماً',
-                        onTap: () {
-                          _messageController.text =
-                              'ما أكثر أوقات العيادة ازدحاماً؟';
-                          _sendMessage();
-                        },
-                      ),
-                      const SizedBox(width: 8),
-                      _SuggestionChip(
-                        text: 'قارن أرباح الشهر',
-                        onTap: () {
-                          _messageController.text =
-                              'قارن أرباح الشهر الحالي بالشهر السابق';
-                          _sendMessage();
-                        },
-                      ),
-                    ],
+                    children: _config.role == AgentRole.nurse
+                        ? [
+                            _SuggestionChip(
+                              text: 'دور العيادة اليوم',
+                              onTap: () => _sendMessage('اعرض دور العيادة اليوم'),
+                            ),
+                            const SizedBox(width: 8),
+                            _SuggestionChip(
+                              text: 'مواعيد العيادة النهارده',
+                              onTap: () =>
+                                  _sendMessage('اعرض مواعيد العيادة النهارده'),
+                            ),
+                            const SizedBox(width: 8),
+                            _SuggestionChip(
+                              text: 'حجز يدوي لمريض',
+                              onTap: () => _sendMessage(
+                                'عايز أسجل حجز يدوي جديد لمريض',
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            _SuggestionChip(
+                              text: 'قائمة المرضى',
+                              onTap: () =>
+                                  _sendMessage('اعرض قائمة مرضى العيادة'),
+                            ),
+                          ]
+                        : [
+                            _SuggestionChip(
+                              text: 'ملخص العيادة اليوم',
+                              onTap: () =>
+                                  _sendMessage('اعرض ملخص العيادة اليوم'),
+                            ),
+                            const SizedBox(width: 8),
+                            _SuggestionChip(
+                              text: 'تحليلات الأداء والإيرادات',
+                              onTap: () => _sendMessage(
+                                'اعرض تحليلات العيادة والإيرادات والمصروفات',
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            _SuggestionChip(
+                              text: 'دور المرضى الآن',
+                              onTap: () =>
+                                  _sendMessage('مين المرضى اللي في الدور النهارده؟'),
+                            ),
+                            const SizedBox(width: 8),
+                            _SuggestionChip(
+                              text: 'تقييمات المرضى',
+                              onTap: () =>
+                                  _sendMessage('اعرض تقييمات المرضى للعيادة'),
+                            ),
+                          ],
                   ),
                 ),
               ],
             ),
           ),
-          _ChatInput(controller: _messageController, onSend: _sendMessage),
-        ],
-      ),
-    );
-  }
-}
-
-class _UserMessage extends StatelessWidget {
-  const _UserMessage({required this.text});
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return Align(
-      alignment: AlignmentDirectional.centerStart,
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 310),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        decoration: BoxDecoration(
-          color: ClinicTheme.primaryContainer,
-          border: Border.all(color: ClinicTheme.primary),
-          borderRadius: const BorderRadiusDirectional.only(
-            topStart: Radius.circular(16),
-            topEnd: Radius.circular(4),
-            bottomStart: Radius.circular(16),
-            bottomEnd: Radius.circular(16),
-          ),
-        ),
-        child: Text(
-          text,
-          style: const TextStyle(
-            color: ClinicTheme.text,
-            fontSize: 14,
-            height: 1.5,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ProcessingStatus extends StatelessWidget {
-  const _ProcessingStatus();
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF1F5F9),
-        border: Border.all(color: ClinicTheme.border),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: const Row(
-        children: [
-          Icon(
-            Icons.analytics_outlined,
-            color: ClinicTheme.onPrimaryContainer,
-            size: 19,
-          ),
-          SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              'استرجاع المواعيد • تحليل السجلات المالية • فحص الدور الحالي',
-              style: TextStyle(color: ClinicTheme.text, fontSize: 11),
-            ),
+          StreamingChatInput(
+            controller: _messageController,
+            isStreaming: _isStreaming,
+            hintText: 'اسأل المساعد عن العيادة...',
+            onSend: () => _sendMessage(),
+            onStop: _stopStreaming,
           ),
         ],
       ),
@@ -324,7 +632,7 @@ class _FinancialSummaryCard extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           const Text(
-            'زاد وقت الانتظار اليوم إلى 25 دقيقة بسبب تأخر كشفين عن 20 دقيقة ووصول 3 حالات حجز مباشر في نفس الساعة.',
+            'اسأل المساعد الذكي في أي وقت عن إحصائيات العيادة المباشرة، الإيرادات، سجل المرضى، أو إدارة الدور، وكل محادثاتك بتتحفظ تلقائياً.',
             style: TextStyle(
               color: ClinicTheme.text,
               fontSize: 13,
@@ -482,73 +790,6 @@ class _SuggestionChip extends StatelessWidget {
         shape: const StadiumBorder(),
       ),
       child: Text(text, style: const TextStyle(fontSize: 11)),
-    );
-  }
-}
-
-class _ChatInput extends StatelessWidget {
-  const _ChatInput({required this.controller, required this.onSend});
-
-  final TextEditingController controller;
-  final VoidCallback onSend;
-
-  @override
-  Widget build(BuildContext context) {
-    return SafeArea(
-      top: false,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-        decoration: const BoxDecoration(
-          color: ClinicTheme.surface,
-          border: Border(top: BorderSide(color: ClinicTheme.border)),
-        ),
-        child: Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: controller,
-                textInputAction: TextInputAction.send,
-                onSubmitted: (_) => onSend(),
-                decoration: InputDecoration(
-                  hintText: 'اسأل المساعد عن العيادة...',
-                  hintStyle: const TextStyle(
-                    color: ClinicTheme.muted,
-                    fontSize: 13,
-                  ),
-                  filled: true,
-                  fillColor: const Color(0xFFF8FAFC),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    borderSide: const BorderSide(color: ClinicTheme.border),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    borderSide: const BorderSide(color: ClinicTheme.border),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            IconButton.filled(
-              onPressed: onSend,
-              tooltip: 'إرسال',
-              style: IconButton.styleFrom(
-                backgroundColor: ClinicTheme.primary,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                fixedSize: const Size(42, 42),
-              ),
-              icon: const Icon(Icons.send, size: 19),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }

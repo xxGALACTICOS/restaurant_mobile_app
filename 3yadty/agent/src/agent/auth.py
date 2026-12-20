@@ -6,10 +6,13 @@ from typing import Any, Literal
 from fastapi import Header, HTTPException, Request, status
 
 from agent.config import Settings
-from agent.db.supabase_client import create_user_supabase_client
+from agent.db.supabase_client import (
+    get_supabase_client,
+    verify_supabase_access_token,
+)
 
-Role = Literal["patient", "nurse", "doctor"]
-VALID_ROLES: frozenset[str] = frozenset({"patient", "nurse", "doctor"})
+Role = Literal["patient", "clinic", "nurse", "doctor"]
+VALID_ROLES: frozenset[str] = frozenset({"patient", "clinic", "nurse", "doctor"})
 
 
 @dataclass(frozen=True)
@@ -18,7 +21,7 @@ class UserContext:
 
     user_id: str
     role: Role
-    clinic_id: str | None = None
+    clinic_id: int | None = None
     access_token: str | None = None
 
 
@@ -29,61 +32,110 @@ def _parse_role(raw_role: Any) -> Role:
             return normalized  # type: ignore[return-value]
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
-        detail="Authenticated user does not have a valid role (patient, nurse, or doctor).",
+        detail=(
+            "Authenticated user does not have a valid role "
+            "(patient, clinic, nurse, or doctor)."
+        ),
     )
+
+
+def _parse_optional_clinic_id(raw: Any) -> int | None:
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid clinic_id: must be an integer.",
+        )
+    if isinstance(raw, int):
+        return raw
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        return int(text)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid clinic_id '{text}': must be an integer.",
+        ) from exc
 
 
 def verify_supabase_token(token: str, settings: Settings) -> UserContext:
     """Verify a Supabase JWT and resolve the caller's role and clinic scope."""
     try:
-        client = create_user_supabase_client(settings, access_token=token)
-        auth_resp = client.auth.get_user(token)
+        claims = verify_supabase_access_token(token, settings)
     except ValueError as exc:
+        msg = str(exc)
+        if "Missing Supabase configuration" in msg:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=msg,
+            ) from exc
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired Supabase authorization token.",
         ) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired authorization token.",
+            detail="Invalid or expired Supabase authorization token.",
         ) from exc
 
-    user = getattr(auth_resp, "user", None)
-    if user is None:
+    uid = claims.get("id", "")
+    if not uid:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired authorization token.",
+            detail="Invalid Supabase token: missing user id.",
         )
 
-    app_meta = getattr(user, "app_metadata", None) or {}
-    user_meta = getattr(user, "user_metadata", None) or {}
+    user_meta = claims.get("user_metadata") or {}
+    app_meta = claims.get("app_metadata") or {}
 
-    # Prefer server-managed app_metadata over client-editable user_metadata.
     raw_role = app_meta.get("role") or user_meta.get("role")
-    clinic_id = app_meta.get("clinic_id") or user_meta.get("clinic_id")
+    clinic_id_raw = (
+        app_meta.get("clinic_id")
+        or user_meta.get("clinic_id")
+        or user_meta.get("clinicId")
+    )
 
-    # Fallback: read role/clinic_id from the user's own profile row (protected by RLS).
-    if not raw_role:
-        try:
-            profile_resp = (
-                client.table("profiles")
-                .select("role, clinic_id")
-                .eq("id", user.id)
+    # Resolve authoritative role from `profiles` and clinic ownership from `clinics`.
+    try:
+        client = get_supabase_client(settings, access_token=token)
+        prof_resp = (
+            client.table("profiles")
+            .select("role")
+            .eq("id", uid)
+            .limit(1)
+            .execute()
+        )
+        prof_rows = prof_resp.data or []
+        if prof_rows and prof_rows[0].get("role"):
+            raw_role = prof_rows[0]["role"]
+
+        if clinic_id_raw is None:
+            clinic_resp = (
+                client.table("clinics")
+                .select("id")
+                .eq("owner_id", uid)
                 .limit(1)
                 .execute()
             )
-            rows = profile_resp.data or []
-            if rows:
-                raw_role = rows[0].get("role")
-                clinic_id = clinic_id or rows[0].get("clinic_id")
-        except Exception:
-            pass
+            clinic_rows = clinic_resp.data or []
+            if clinic_rows and clinic_rows[0].get("id") is not None:
+                clinic_id_raw = clinic_rows[0]["id"]
+                if not raw_role:
+                    raw_role = "clinic"
+    except Exception:
+        pass
+
+    role = _parse_role(raw_role)
+    resolved_clinic_id = _parse_optional_clinic_id(clinic_id_raw)
 
     return UserContext(
-        user_id=str(user.id),
-        role=_parse_role(raw_role),
-        clinic_id=str(clinic_id) if clinic_id else None,
+        user_id=uid,
+        role=role,
+        clinic_id=resolved_clinic_id,
         access_token=token,
     )
 
@@ -108,17 +160,21 @@ def get_current_user(
         return verify_supabase_token(token, settings)
 
     if settings.allow_dev_auth_headers and x_dev_user_id and x_dev_role:
+        uid = x_dev_user_id.strip()
+        role = _parse_role(x_dev_role)
+        cid = _parse_optional_clinic_id(x_dev_clinic_id)
         return UserContext(
-            user_id=x_dev_user_id.strip(),
-            role=_parse_role(x_dev_role),
-            clinic_id=x_dev_clinic_id.strip() if x_dev_clinic_id else None,
+            user_id=uid,
+            role=role,
+            clinic_id=cid,
             access_token=None,
         )
 
     hint = (
-        " Send 'Authorization: Bearer <supabase_jwt>' (or X-Dev-User-Id & X-Dev-Role in local dev)."
+        " Send 'Authorization: Bearer <supabase_access_token>' "
+        "(or X-Dev-User-Id & X-Dev-Role in local dev)."
         if settings.allow_dev_auth_headers
-        else " Send 'Authorization: Bearer <supabase_jwt>'."
+        else " Send 'Authorization: Bearer <supabase_access_token>'."
     )
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,

@@ -1,6 +1,6 @@
 # 3yadty AI Agent (FastAPI + Gemini + Supabase)
 
-A `uv`-managed, role-scoped Gemini agent exposed as a **FastAPI** backend for **patients, nurses, and doctors**, backed by **Supabase** (with per-request JWT Row Level Security).
+A `uv`-managed, role-scoped Gemini agent exposed as a **FastAPI** backend for **patients, doctors, clinics, and nurses**, backed by **Supabase** (Postgres + Auth).
 
 ## Setup
 
@@ -10,11 +10,10 @@ A `uv`-managed, role-scoped Gemini agent exposed as a **FastAPI** backend for **
    GEMINI_NEON_API_KEY=your-gemini-api-key-here
    GEMINI_MODEL=gemini-2.5-flash
 
-   # Use your Supabase anon/publishable key so user-JWT RLS applies
-   SUPABASE_URL=https://your-project-ref.supabase.co
-   SUPABASE_KEY=your-supabase-anon-key
+   SUPABASE_URL=https://your-project.supabase.co
+   SUPABASE_KEY=your-supabase-key
 
-   # Local testing without Supabase Auth (set to false in production!)
+   # Local testing without Supabase JWTs (set to false in production!)
    ALLOW_DEV_AUTH_HEADERS=true
    ```
 
@@ -24,7 +23,26 @@ A `uv`-managed, role-scoped Gemini agent exposed as a **FastAPI** backend for **
    uv sync
    ```
 
-3. *(When you create your Supabase project)* Run `supabase/schema.sql` in the Supabase SQL Editor to create all tables (`clinics`, `profiles`, `doctors`, `appointments`, `prescriptions`, `lab_results`, `clinic_queue`, `patient_vitals`, `doctor_feedbacks`) and RLS policies.
+## Supabase Tables Covered
+
+- **`profiles`**: User accounts (`id`, `role`, `full_name`, `phone`, `avatar_path`, `created_at`).
+- **`clinics`**: Clinic & doctor directory (`id`, `owner_id`, `name`, `doctor_name`, `specialty`, `phone`, `address`, `area`, `price`, `latitude`, `longitude`, `image_path`).
+- **`clinic_settings`**: Clinic open status, temporary closure, daily booking limit, average visit minutes, and break times.
+- **`working_hours`**: Per-weekday schedule (`clinic_id`, `weekday`, `enabled`, `start_time`, `end_time`).
+- **`appointments`**: Online and manual appointments (`id`, `reference`, `clinic_id`, `patient_profile_id`, `clinic_patient_id`, `patient_name`, `phone`, `appointment_date`, `period_id`, `scheduled_time`, `queue_number`, `source`, `status`, `category`, `notes`, `started_at`, `completed_at`, `visit_price`).
+- **`clinic_patients`**: Per-clinic patient roster (both app-registered and walk-in manual patients).
+- **`favorites`**: Patient saved clinics (`patient_id`, `clinic_id`).
+- **`reviews`**: Patient star ratings & comments on completed visits (`appointment_id`, `clinic_id`, `patient_id`, `rating`, `comment`).
+- **`account_notifications`**: Queue, confirmation, and cancellation notifications per recipient (`recipient_id`, `kind`, `title`, `message`, `is_read`).
+- **`financial_transactions`**: Clinic income & expense ledger (`clinic_id`, `appointment_id`, `type`, `amount`, `category`, `transaction_date`, `payment_method`, `description`, `notes`).
+- **`agent_conversations` & `agent_messages`**: Persistent patient/doctor AI conversation threads and message history (create via `supabase/agent_conversations.sql`; falls back automatically to local SQLite `.data/conversations.db` until applied).
+
+## Conversation History Endpoints
+
+- `POST /chat` & `POST /chat/stream` — send messages (streams SSE events and persists both user & assistant turns with `tool_calls`).
+- `GET /sessions` — list saved conversations for the authenticated user.
+- `GET /sessions/{session_id}/messages` — load full message history for a saved conversation.
+- `DELETE /sessions/{session_id}` — delete a saved conversation and its messages.
 
 ## Running the FastAPI Server
 
@@ -36,73 +54,72 @@ Interactive Swagger docs will be available at `http://localhost:8000/docs`.
 
 ### Example Requests (Local Dev Mode)
 
-When `ALLOW_DEV_AUTH_HEADERS=true`, pass `X-Dev-User-Id`, `X-Dev-Role` (`patient` | `nurse` | `doctor`), and optionally `X-Dev-Clinic-Id`:
+When `ALLOW_DEV_AUTH_HEADERS=true`, pass `X-Dev-User-Id`, `X-Dev-Role` (`patient` | `doctor` | `clinic` | `nurse`), and optionally `X-Dev-Clinic-Id` (integer clinic ID; auto-resolved from `clinics.owner_id` if omitted):
 
 ```bash
-# Patient: list doctors & reviews
-curl -X POST http://localhost:8000/chat \
+# Patient: stream live SSE response
+curl -N -X POST http://localhost:8000/chat/stream \
   -H "Content-Type: application/json" \
-  -H "X-Dev-User-Id: patient-1" \
+  -H "Accept: text/event-stream" \
+  -H "X-Dev-User-Id: 7091ab35-5424-4691-ba24-990469d91c30" \
   -H "X-Dev-Role: patient" \
-  -d '{"message": "List available cardiologists and show their feedback"}'
+  -d '{"message": "Find cardiology clinics and show their ratings"}'
 
-# Nurse: schedule or reorder queue
+# Doctor / Clinic owner: view clinic overview, queue, and analytics
 curl -X POST http://localhost:8000/chat \
   -H "Content-Type: application/json" \
-  -H "X-Dev-User-Id: nurse-1" \
-  -H "X-Dev-Role: nurse" \
-  -H "X-Dev-Clinic-Id: clinic-1" \
-  -d '{"message": "Show today queue and move urgent patient q-3 to position 1"}'
-
-# Doctor: review schedule & clinical summary
-curl -X POST http://localhost:8000/chat \
-  -H "Content-Type: application/json" \
-  -H "X-Dev-User-Id: doctor-1" \
+  -H "X-Dev-User-Id: 8a445774-4ec3-4ce2-9819-5ba5a1f0dbb2" \
   -H "X-Dev-Role: doctor" \
-  -H "X-Dev-Clinic-Id: clinic-1" \
-  -d '{"message": "Show my waiting patients and pending lab results"}'
+  -d '{"message": "Show my clinic overview, today queue, and analytics"}'
 ```
 
-### Production Auth (Supabase JWT)
+### Production Auth (Supabase Auth JWT)
 
-Set `ALLOW_DEV_AUTH_HEADERS=false` and send the user's Supabase access token from the mobile app:
+Set `ALLOW_DEV_AUTH_HEADERS=false` and send the user's Supabase Auth access token from the mobile app:
 
 ```bash
 curl -X POST http://localhost:8000/chat \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer <supabase-user-jwt>" \
-  -d '{"message": "Show my recent lab results"}'
+  -H "Authorization: Bearer <supabase-access-token>" \
+  -d '{"message": "Show my upcoming appointments"}'
 ```
 
 ## Role-Scoped Tools
 
 ### Shared (All Roles)
-- `list_doctors` — list/filter doctors by specialty, clinic, name, and availability.
-- `get_doctor_feedbacks` — get a doctor's average rating, review count, and patient reviews.
-- `list_clinics` — browse clinics, addresses, phone numbers, and working hours.
-- `get_doctor_available_slots` — check open time slots for a doctor on a date.
+- `list_clinics` — search/filter clinics & doctors by specialty, name/address, doctor name, area, open status, max price, and minimum rating.
+- `get_clinic_details` — full clinic profile, settings, weekly working hours, rating summary, and recent reviews.
+- `get_clinic_reviews` — star rating breakdown and detailed patient reviews.
+- `get_clinic_availability` — active booking count, daily limit, remaining slots, next queue number, estimated wait time, and bookings per period.
+- `get_my_notifications`, `mark_notifications_read` — read and mark account notifications as read.
 - `get_current_time` — current UTC timestamp and date.
 
-### Patient Only (Locked to `patient_id = user.user_id`)
-- `get_my_appointments`, `book_my_appointment`, `cancel_my_appointment`
-- `get_my_prescriptions`, `get_my_lab_results`
-- `submit_doctor_feedback`
+### Patient Only (Locked to `user.user_id`)
+- `get_my_profile`, `update_my_profile`
+- `get_my_favorites`, `add_favorite_clinic`, `remove_favorite_clinic`
+- `get_my_appointments`, `get_my_queue_status`
+- `create_my_appointment`, `cancel_my_appointment`
+- `submit_clinic_review`, `get_my_reviews`
 
-### Nurse Only (Scoped to `clinic_id`)
-- `schedule_appointment`, `reorder_appointment`, `reschedule_appointment`, `cancel_appointment`
-- `check_in_patient`, `update_queue_status`, `record_patient_vitals`
-- `get_clinic_queue_today`, `get_clinic_appointments`, `get_patient_checkin_summary`
+### Doctor & Clinic Owner (Scoped to `clinic_id`)
+- **Clinic & Schedule**: `get_my_clinic_overview`, `update_clinic_profile`, `update_clinic_closure`, `update_clinic_settings`, `update_working_hours`
+- **Appointments & Queue**: `get_clinic_appointments`, `get_clinic_queue`, `create_manual_appointment`, `update_appointment_status`, `update_appointment_notes`, `reschedule_appointment`, `reorder_queue_appointment`, `cancel_clinic_appointment`
+- **Patient Roster & History**: `list_clinic_patients`, `get_patient_history`, `add_or_update_clinic_patient`
+- **Analytics, Finances & Reviews**: `get_clinic_analytics`, `get_financial_transactions`, `record_financial_transaction`, `get_my_clinic_reviews`
 
-### Doctor Only (Locked to `doctor_id = user.user_id`)
-- `get_my_doctor_schedule`, `get_my_waiting_patients`, `get_patient_clinical_summary`
-- `get_pending_lab_results`, `get_my_feedbacks`
-- `update_appointment_notes`, `create_prescription`, `order_lab_test`
+### Nurse (Scoped to `clinic_id`)
+- `get_my_clinic_overview`, `get_clinic_appointments`, `get_clinic_queue`
+- `create_manual_appointment`, `update_appointment_status`, `reschedule_appointment`, `reorder_queue_appointment`, `cancel_clinic_appointment`
+- `list_clinic_patients`, `get_patient_history`, `add_or_update_clinic_patient`
 
 ## CLI Testing & Tests
 
 ```bash
-# Terminal testing
-uv run agent --role nurse --user-id nurse-1 --clinic-id clinic-1
+# Terminal testing as a doctor/clinic owner
+uv run agent --role doctor --user-id 8a445774-4ec3-4ce2-9819-5ba5a1f0dbb2
+
+# Terminal testing as a patient
+uv run agent --role patient --user-id 7091ab35-5424-4691-ba24-990469d91c30
 
 # Unit tests
 uv run python -m unittest discover -s tests -v

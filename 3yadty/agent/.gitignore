@@ -10,7 +10,9 @@ build/
 .venv/
 venv/
 
-# Environment variables (contains secrets)
+# Environment variables & service account credentials (contain secrets)
 .env
 .env.local
 .env.*.local
+firebase.json
+.data/

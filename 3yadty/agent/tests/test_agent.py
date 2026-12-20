@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import copy
 import os
 import tempfile
 import unittest
-from collections import deque
+import uuid
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -15,87 +17,394 @@ from agent.agent import BasicAgent
 from agent.api.app import create_app
 from agent.auth import UserContext
 from agent.config import DEFAULT_GEMINI_MODEL, Settings
+from agent.db.conversation_store import ConversationRepository
 from agent.tools import build_tools_for_user
 
 
-class FakeQueryBuilder:
-    def __init__(self, table_name: str, responses: deque, log: list[tuple]):
-        self.table_name = table_name
-        self._responses = responses
-        self._log = log
-        self._ops: list[tuple] = []
+class FakeSupabaseQuery:
+    """In-memory PostgREST query builder fake supporting select/insert/update/delete/eq/limit."""
 
-    def select(self, columns, **kwargs):
-        self._ops.append(("select", columns, kwargs))
+    def __init__(self, tables: dict[str, list[dict]], table_name: str):
+        self._tables = tables
+        self._table_name = table_name
+        self._op = "select"
+        self._payload = None
+        self._filters: list[tuple[str, object]] = []
+        self._limit: int | None = None
+
+    def select(self, columns: str = "*") -> FakeSupabaseQuery:
+        self._op = "select"
         return self
 
-    def insert(self, payload):
-        self._ops.append(("insert", payload))
+    def insert(self, payload: dict | list[dict]) -> FakeSupabaseQuery:
+        self._op = "insert"
+        self._payload = copy.deepcopy(payload)
         return self
 
-    def update(self, payload):
-        self._ops.append(("update", payload))
+    def update(self, patch: dict) -> FakeSupabaseQuery:
+        self._op = "update"
+        self._payload = copy.deepcopy(patch)
         return self
 
-    def eq(self, col, val):
-        self._ops.append(("eq", col, val))
+    def delete(self) -> FakeSupabaseQuery:
+        self._op = "delete"
         return self
 
-    def neq(self, col, val):
-        self._ops.append(("neq", col, val))
+    def eq(self, column: str, value: object) -> FakeSupabaseQuery:
+        self._filters.append((column, value))
         return self
 
-    def gte(self, col, val):
-        self._ops.append(("gte", col, val))
+    def limit(self, count: int) -> FakeSupabaseQuery:
+        self._limit = count
         return self
 
-    def lte(self, col, val):
-        self._ops.append(("lte", col, val))
-        return self
+    def _matches(self, row: dict) -> bool:
+        for col, val in self._filters:
+            if row.get(col) != val:
+                return False
+        return True
 
-    def ilike(self, col, val):
-        self._ops.append(("ilike", col, val))
-        return self
+    def execute(self) -> SimpleNamespace:
+        rows = self._tables.setdefault(self._table_name, [])
 
-    def order(self, col, desc=False):
-        self._ops.append(("order", col, desc))
-        return self
+        if self._op == "select":
+            matched = [copy.deepcopy(r) for r in rows if self._matches(r)]
+            if self._limit is not None:
+                matched = matched[: self._limit]
+            return SimpleNamespace(data=matched)
 
-    def limit(self, n):
-        self._ops.append(("limit", n))
-        return self
+        if self._op == "insert":
+            items = (
+                self._payload
+                if isinstance(self._payload, list)
+                else [self._payload]
+            )
+            inserted = []
+            for item in items:
+                record = copy.deepcopy(item)
+                if (
+                    self._table_name
+                    not in {"favorites", "clinic_settings", "working_hours"}
+                    and "id" not in record
+                ):
+                    record["id"] = str(uuid.uuid4())
+                if "created_at" not in record and self._table_name not in {
+                    "clinic_settings",
+                    "working_hours",
+                }:
+                    record["created_at"] = "2026-12-20T20:00:00+00:00"
+                rows.append(record)
+                inserted.append(copy.deepcopy(record))
+            return SimpleNamespace(data=inserted)
 
-    def execute(self):
-        self._log.append((self.table_name, list(self._ops)))
-        if self._responses:
-            data = self._responses.popleft()
-        else:
-            data = []
-        return SimpleNamespace(data=data, count=len(data))
+        if self._op == "update":
+            updated = []
+            for row in rows:
+                if self._matches(row):
+                    row.update(copy.deepcopy(self._payload))
+                    updated.append(copy.deepcopy(row))
+            return SimpleNamespace(data=updated)
+
+        if self._op == "delete":
+            kept = []
+            deleted = []
+            for row in rows:
+                if self._matches(row):
+                    deleted.append(copy.deepcopy(row))
+                else:
+                    kept.append(row)
+            self._tables[self._table_name] = kept
+            return SimpleNamespace(data=deleted)
+
+        raise ValueError(f"Unsupported op: {self._op}")
 
 
 class FakeSupabaseClient:
-    """Multi-call fake Supabase client supporting sequential query/insert/update responses."""
+    """In-memory Supabase fake mirroring the live 3yadty schema."""
 
-    def __init__(self, responses: list[list[dict]] | None = None):
-        self._responses: deque = deque(responses or [])
-        self.call_log: list[tuple[str, list[tuple]]] = []
+    def __init__(self, initial_tables: dict[str, list[dict]] | None = None):
+        self.tables: dict[str, list[dict]] = {
+            k: copy.deepcopy(v) for k, v in (initial_tables or {}).items()
+        }
 
-    def table(self, name: str) -> FakeQueryBuilder:
-        return FakeQueryBuilder(name, self._responses, self.call_log)
+    def table(self, name: str) -> FakeSupabaseQuery:
+        return FakeSupabaseQuery(self.tables, name)
+
+
+def _sample_supabase() -> FakeSupabaseClient:
+    return FakeSupabaseClient(
+        {
+            "profiles": [
+                {
+                    "id": "patient-1",
+                    "role": "patient",
+                    "full_name": "Bassam sherif",
+                    "phone": "01013671031",
+                    "avatar_path": None,
+                    "created_at": "2026-12-20T14:24:04+00:00",
+                },
+                {
+                    "id": "owner-1",
+                    "role": "clinic",
+                    "full_name": "احمد علي",
+                    "phone": "01007803652",
+                    "avatar_path": None,
+                    "created_at": "2026-12-20T15:45:49+00:00",
+                },
+                {
+                    "id": "owner-2",
+                    "role": "clinic",
+                    "full_name": "احمد خالس",
+                    "phone": "01286941822",
+                    "avatar_path": None,
+                    "created_at": "2026-12-20T18:39:14+00:00",
+                },
+            ],
+            "clinics": [
+                {
+                    "id": 1,
+                    "owner_id": "owner-1",
+                    "name": "عيادة الاخلاص",
+                    "doctor_name": "احمد علي",
+                    "specialty": "الباطنة",
+                    "phone": "01007803652",
+                    "address": "6 شارع قصر النيل، القاهرة",
+                    "area": "قصر النيل",
+                    "price": 350.0,
+                    "latitude": 30.047,
+                    "longitude": 31.236,
+                    "image_path": None,
+                    "created_at": "2026-12-20T15:45:50+00:00",
+                },
+                {
+                    "id": 2,
+                    "owner_id": "owner-2",
+                    "name": "عياد الامل",
+                    "doctor_name": "احمد خالس",
+                    "specialty": "طب الأطفال",
+                    "phone": "01286941822",
+                    "address": "شبرا الخيمة، القليوبية",
+                    "area": "شبرا الخيمة",
+                    "price": 50.0,
+                    "latitude": 30.149,
+                    "longitude": 31.278,
+                    "image_path": None,
+                    "created_at": "2026-12-20T18:39:15+00:00",
+                },
+            ],
+            "clinic_settings": [
+                {
+                    "clinic_id": 1,
+                    "is_open": True,
+                    "temporary_closure": False,
+                    "daily_limit": 25,
+                    "average_visit_minutes": 10,
+                    "break_start": "18:00:00",
+                    "break_end": "18:30:00",
+                },
+                {
+                    "clinic_id": 2,
+                    "is_open": False,
+                    "temporary_closure": True,
+                    "daily_limit": 20,
+                    "average_visit_minutes": 15,
+                    "break_start": None,
+                    "break_end": None,
+                },
+            ],
+            "working_hours": [
+                {
+                    "clinic_id": 1,
+                    "weekday": 0,
+                    "enabled": True,
+                    "start_time": "13:00:00",
+                    "end_time": "22:00:00",
+                },
+                {
+                    "clinic_id": 1,
+                    "weekday": 1,
+                    "enabled": True,
+                    "start_time": "13:00:00",
+                    "end_time": "22:00:00",
+                },
+            ],
+            "clinic_patients": [
+                {
+                    "id": "cp-1",
+                    "clinic_id": 1,
+                    "patient_profile_id": "patient-1",
+                    "full_name": "Bassam sherif",
+                    "phone": "01013671031",
+                    "email": "bassam@example.com",
+                    "created_at": "2026-12-20T15:50:33+00:00",
+                },
+                {
+                    "id": "cp-2",
+                    "clinic_id": 1,
+                    "patient_profile_id": None,
+                    "full_name": "محمد صلاح",
+                    "phone": "01101780575",
+                    "email": None,
+                    "created_at": "2026-12-20T18:26:45+00:00",
+                },
+                {
+                    "id": "cp-other",
+                    "clinic_id": 2,
+                    "patient_profile_id": None,
+                    "full_name": "عمر",
+                    "phone": "01999999999",
+                    "email": None,
+                    "created_at": "2026-12-20T19:00:00+00:00",
+                },
+            ],
+            "appointments": [
+                {
+                    "id": "appt-1",
+                    "reference": "ref-1",
+                    "clinic_id": 1,
+                    "patient_profile_id": "patient-1",
+                    "clinic_patient_id": "cp-1",
+                    "patient_name": "Bassam sherif",
+                    "phone": "01013671031",
+                    "appointment_date": "2026-12-20",
+                    "period_id": "evening",
+                    "scheduled_time": "14:00:00",
+                    "queue_number": 1,
+                    "source": "online",
+                    "status": "completed",
+                    "category": "consultation",
+                    "notes": "متابعة ضغط",
+                    "created_at": "2026-12-20T15:50:33+00:00",
+                    "started_at": "2026-12-20T16:00:00+00:00",
+                    "completed_at": "2026-12-20T16:15:00+00:00",
+                    "visit_price": 350.0,
+                },
+                {
+                    "id": "appt-2",
+                    "reference": "ref-2",
+                    "clinic_id": 1,
+                    "patient_profile_id": None,
+                    "clinic_patient_id": "cp-2",
+                    "patient_name": "محمد صلاح",
+                    "phone": "01101780575",
+                    "appointment_date": "2026-12-20",
+                    "period_id": "night",
+                    "scheduled_time": "18:30:00",
+                    "queue_number": 2,
+                    "source": "manual",
+                    "status": "in_progress",
+                    "category": "consultation",
+                    "notes": "",
+                    "created_at": "2026-12-20T18:26:45+00:00",
+                    "started_at": "2026-12-20T18:35:00+00:00",
+                    "completed_at": None,
+                    "visit_price": 350.0,
+                },
+                {
+                    "id": "appt-3",
+                    "reference": "ref-3",
+                    "clinic_id": 1,
+                    "patient_profile_id": "patient-1",
+                    "clinic_patient_id": "cp-1",
+                    "patient_name": "Bassam sherif",
+                    "phone": "01013671031",
+                    "appointment_date": "2026-12-20",
+                    "period_id": "night",
+                    "scheduled_time": "18:30:00",
+                    "queue_number": 3,
+                    "source": "online",
+                    "status": "confirmed",
+                    "category": "follow_up",
+                    "notes": "",
+                    "created_at": "2026-12-20T18:30:00+00:00",
+                    "started_at": None,
+                    "completed_at": None,
+                    "visit_price": 350.0,
+                },
+                {
+                    "id": "appt-other",
+                    "reference": "ref-other",
+                    "clinic_id": 2,
+                    "patient_profile_id": "patient-2",
+                    "clinic_patient_id": "cp-other",
+                    "patient_name": "عمر",
+                    "phone": "01999999999",
+                    "appointment_date": "2026-12-20",
+                    "period_id": "evening",
+                    "scheduled_time": "14:00:00",
+                    "queue_number": 1,
+                    "source": "online",
+                    "status": "pending",
+                    "category": "consultation",
+                    "notes": "",
+                    "created_at": "2026-12-20T19:00:00+00:00",
+                    "started_at": None,
+                    "completed_at": None,
+                    "visit_price": 50.0,
+                },
+            ],
+            "favorites": [],
+            "reviews": [
+                {
+                    "id": "rev-existing",
+                    "appointment_id": "appt-old",
+                    "clinic_id": 1,
+                    "patient_id": "patient-2",
+                    "rating": 5,
+                    "comment": "ممتاز جدا",
+                    "created_at": "2026-12-19T12:00:00+00:00",
+                }
+            ],
+            "account_notifications": [
+                {
+                    "id": "notif-1",
+                    "recipient_id": "patient-1",
+                    "kind": "confirmed",
+                    "title": "تم تأكيد الحجز",
+                    "message": "رقم الدور: 3 - 2026-12-20",
+                    "is_read": False,
+                    "created_at": "2026-12-20T18:31:00+00:00",
+                },
+                {
+                    "id": "notif-2",
+                    "recipient_id": "owner-1",
+                    "kind": "queue",
+                    "title": "طلب حجز جديد",
+                    "message": "رقم الدور: 3 - 2026-12-20",
+                    "is_read": False,
+                    "created_at": "2026-12-20T18:31:00+00:00",
+                },
+            ],
+            "financial_transactions": [
+                {
+                    "id": "tx-1",
+                    "clinic_id": 1,
+                    "appointment_id": "appt-1",
+                    "type": "income",
+                    "amount": 350.0,
+                    "category": "consultation",
+                    "transaction_date": "2026-12-20",
+                    "payment_method": "cash",
+                    "description": "كشف باطنة",
+                    "notes": "",
+                    "created_at": "2026-12-20T16:15:00+00:00",
+                }
+            ],
+        }
+    )
 
 
 class TestConfig(unittest.TestCase):
-    def test_settings_loads_env_and_dev_auth_flag(self) -> None:
-        with tempfile.NamedTemporaryFile("w", suffix=".env") as tmp:
-            tmp.write(
+    def test_settings_loads_supabase_and_gemini_env(self) -> None:
+        with tempfile.NamedTemporaryFile("w", suffix=".env") as env_file:
+            env_file.write(
                 "GEMINI_NEON_API_KEY=neon-secret\n"
                 "GEMINI_MODEL=gemini-2.5-pro\n"
                 "SUPABASE_URL=https://example.supabase.co\n"
-                "SUPABASE_KEY=anon-key\n"
+                "SUPABASE_KEY=sb_test_key\n"
                 "ALLOW_DEV_AUTH_HEADERS=true\n"
             )
-            tmp.flush()
+            env_file.flush()
 
             keys = (
                 "GEMINI_NEON_API_KEY",
@@ -103,17 +412,19 @@ class TestConfig(unittest.TestCase):
                 "GEMINI_MODEL",
                 "SUPABASE_URL",
                 "SUPABASE_KEY",
+                "SUPABASE_SERVICE_ROLE_KEY",
+                "SUPABASE_ANON_KEY",
                 "ALLOW_DEV_AUTH_HEADERS",
             )
             old_env = {k: os.environ.pop(k, None) for k in keys}
             try:
-                settings = Settings.from_env(env_file=tmp.name)
+                settings = Settings.from_env(env_file=env_file.name)
                 self.assertEqual(settings.require_gemini_api_key(), "neon-secret")
                 self.assertEqual(settings.gemini_model, "gemini-2.5-pro")
                 self.assertTrue(settings.allow_dev_auth_headers)
                 self.assertEqual(
-                    settings.require_supabase_credentials(),
-                    ("https://example.supabase.co", "anon-key"),
+                    settings.require_supabase_config(),
+                    ("https://example.supabase.co", "sb_test_key"),
                 )
             finally:
                 for k, v in old_env.items():
@@ -129,258 +440,332 @@ class TestDirectoryAndPatientTools(unittest.TestCase):
             gemini_api_key="dummy-key",
             gemini_model=DEFAULT_GEMINI_MODEL,
             supabase_url="https://example.supabase.co",
-            supabase_key="dummy-supabase-key",
+            supabase_key="dummy-sb-key",
         )
-        self.patient = UserContext(user_id="patient-123", role="patient")
+        self.patient = UserContext(user_id="patient-1", role="patient")
 
-    def _patient_tools(self, client: FakeSupabaseClient) -> dict:
+    def _patient_tools(self, db: FakeSupabaseClient) -> dict:
         return {
             fn.__name__: fn
             for fn in build_tools_for_user(
                 user=self.patient,
                 settings=self.settings,
-                supabase_client=client,  # type: ignore[arg-type]
+                supabase_client=db,
             )
         }
 
-    def test_list_doctors_and_get_doctor_feedbacks(self) -> None:
-        client = FakeSupabaseClient(
-            responses=[
-                [{"id": "doc-1", "full_name": "Dr. Nadia", "specialty": "Cardiology", "is_available": True}],
-                [
-                    {"id": "fb-1", "doctor_id": "doc-1", "rating": 5, "comment": "Very attentive"},
-                    {"id": "fb-2", "doctor_id": "doc-1", "rating": 4, "comment": "Helpful"},
-                ],
-            ]
+    def test_directory_list_details_reviews_and_availability(self) -> None:
+        db = _sample_supabase()
+        tools = self._patient_tools(db)
+
+        all_clinics = tools["list_clinics"]()
+        self.assertTrue(all_clinics["ok"])
+        self.assertEqual(all_clinics["count"], 2)
+        # Highest rated clinic comes first
+        self.assertEqual(all_clinics["clinics"][0]["id"], 1)
+        self.assertEqual(all_clinics["clinics"][0]["average_rating"], 5.0)
+
+        open_only = tools["list_clinics"](open_only=True, max_price=400)
+        self.assertEqual(open_only["count"], 1)
+        self.assertEqual(open_only["clinics"][0]["id"], 1)
+
+        details = tools["get_clinic_details"](clinic_id=1)
+        self.assertTrue(details["ok"])
+        self.assertEqual(details["settings"]["daily_limit"], 25)
+        self.assertEqual(len(details["working_hours"]), 2)
+        self.assertEqual(details["rating_summary"]["review_count"], 1)
+
+        revs = tools["get_clinic_reviews"](clinic_id=1)
+        self.assertTrue(revs["ok"])
+        self.assertEqual(revs["count"], 1)
+
+        avail = tools["get_clinic_availability"](clinic_id=1, date="2026-12-20")
+        self.assertTrue(avail["ok"])
+        self.assertEqual(avail["booked_count"], 3)
+        self.assertEqual(avail["active_queue_count"], 2)
+        self.assertEqual(avail["current_in_progress_queue"], 2)
+        self.assertEqual(avail["remaining_slots"], 22)
+        self.assertEqual(avail["next_queue_number"], 4)
+
+    def test_patient_profile_favorites_queue_booking_cancel_reviews_and_notifications(self) -> None:
+        db = _sample_supabase()
+        tools = self._patient_tools(db)
+
+        # Profile read & update
+        prof = tools["get_my_profile"]()
+        self.assertTrue(prof["ok"])
+        self.assertEqual(prof["profile"]["full_name"], "Bassam sherif")
+        self.assertEqual(prof["summary"]["unread_notifications_count"], 1)
+
+        upd_prof = tools["update_my_profile"](phone="01099998888")
+        self.assertTrue(upd_prof["ok"])
+        self.assertEqual(upd_prof["profile"]["phone"], "01099998888")
+
+        # Favorites add/list/remove
+        add_fav = tools["add_favorite_clinic"](clinic_id=1)
+        self.assertTrue(add_fav["ok"])
+        self.assertFalse(add_fav["already_favorited"])
+        favs = tools["get_my_favorites"]()
+        self.assertEqual(favs["count"], 1)
+        self.assertEqual(favs["favorites"][0]["clinic"]["name"], "عيادة الاخلاص")
+        rem_fav = tools["remove_favorite_clinic"](clinic_id=1)
+        self.assertTrue(rem_fav["removed"])
+        self.assertEqual(tools["get_my_favorites"]()["count"], 0)
+
+        # Appointments & live queue status
+        mine = tools["get_my_appointments"]()
+        self.assertTrue(mine["ok"])
+        self.assertEqual(mine["count"], 2)
+
+        q_status = tools["get_my_queue_status"](appointment_id_or_ref="ref-3")
+        self.assertTrue(q_status["ok"])
+        self.assertEqual(q_status["queue_number"], 3)
+        self.assertEqual(q_status["current_in_progress_queue"], 2)
+        self.assertEqual(q_status["patients_ahead"], 1)
+        self.assertEqual(q_status["estimated_wait_minutes"], 10)
+
+        # Cannot book closed clinic
+        closed = tools["create_my_appointment"](
+            clinic_id=2, date="2026-12-21", period_id="evening"
         )
-        tools = self._patient_tools(client)
+        self.assertFalse(closed["ok"])
+        self.assertIn("closed", closed["error"])
 
-        docs = tools["list_doctors"](specialty="Cardio", available_only=True)
-        self.assertTrue(docs["ok"])
-        self.assertEqual(docs["count"], 1)
-        self.assertIn(("ilike", "specialty", "%Cardio%"), client.call_log[0][1])
-        self.assertIn(("eq", "is_available", True), client.call_log[0][1])
-
-        fb = tools["get_doctor_feedbacks"](doctor_id="doc-1")
-        self.assertTrue(fb["ok"])
-        self.assertEqual(fb["review_count"], 2)
-        self.assertEqual(fb["average_rating"], 4.5)
-
-    def test_get_doctor_available_slots_excludes_booked(self) -> None:
-        client = FakeSupabaseClient(
-            responses=[
-                [{"scheduled_at": "2026-12-20T09:30:00Z", "status": "scheduled"}],
-            ]
+        # Create booking on open clinic with Arabic period alias
+        created = tools["create_my_appointment"](
+            clinic_id=1,
+            date="2026-12-20",
+            period_id="الفترة الليلية",
+            notes="كشف متابعة",
         )
-        tools = self._patient_tools(client)
-        res = tools["get_doctor_available_slots"](doctor_id="doc-1", date="2026-12-20", slot_minutes=30)
-        self.assertTrue(res["ok"])
-        self.assertIn("2026-12-20T09:00:00Z", res["available_slots"])
-        self.assertNotIn("2026-12-20T09:30:00Z", res["available_slots"])
+        self.assertTrue(created["ok"])
+        appt = created["appointment"]
+        self.assertEqual(appt["period_id"], "night")
+        self.assertEqual(appt["queue_number"], 4)
+        self.assertEqual(appt["patient_profile_id"], "patient-1")
+        self.assertEqual(appt["source"], "online")
 
-    def test_patient_book_cancel_and_feedback_lock_patient_id(self) -> None:
-        client = FakeSupabaseClient(
-            responses=[
-                [{"id": "appt-1", "patient_id": "patient-123", "status": "scheduled"}],
-                [{"id": "appt-1", "patient_id": "patient-123", "status": "cancelled"}],
-                [{"id": "fb-9", "doctor_id": "doc-1", "rating": 5}],
-            ]
+        # Cannot cancel another patient's appointment
+        denied = tools["cancel_my_appointment"](appointment_id_or_ref="ref-other")
+        self.assertFalse(denied["ok"])
+
+        # Cannot cancel completed appointment
+        comp_deny = tools["cancel_my_appointment"](appointment_id_or_ref="appt-1")
+        self.assertFalse(comp_deny["ok"])
+
+        # Can cancel own newly created appointment
+        cancelled = tools["cancel_my_appointment"](
+            appointment_id_or_ref=appt["reference"], reason="ظرف طارئ"
         )
-        tools = self._patient_tools(client)
-
-        booked = tools["book_my_appointment"](
-            doctor_id="doc-1",
-            clinic_id="clinic-1",
-            scheduled_at="2026-12-20T10:00:00Z",
-            reason="Follow-up",
-        )
-        self.assertTrue(booked["ok"])
-        insert_op = client.call_log[0][1][0]
-        self.assertEqual(insert_op[0], "insert")
-        self.assertEqual(insert_op[1]["patient_id"], "patient-123")
-
-        cancelled = tools["cancel_my_appointment"](appointment_id="appt-1", reason="Rescheduling")
         self.assertTrue(cancelled["ok"])
-        self.assertIn(("eq", "patient_id", "patient-123"), client.call_log[1][1])
+        self.assertEqual(cancelled["appointment"]["status"], "cancelled")
 
-        bad_fb = tools["submit_doctor_feedback"](doctor_id="doc-1", rating=7)
-        self.assertFalse(bad_fb["ok"])
+        # Review completed appointment (appt-1) and prevent duplicates
+        rev = tools["submit_clinic_review"](
+            appointment_id_or_ref="ref-1", rating=5, comment="دكتور ممتاز"
+        )
+        self.assertTrue(rev["ok"])
+        dup_rev = tools["submit_clinic_review"](
+            appointment_id_or_ref="ref-1", rating=4, comment="مكرر"
+        )
+        self.assertFalse(dup_rev["ok"])
+        my_revs = tools["get_my_reviews"]()
+        self.assertEqual(my_revs["count"], 1)
 
-        good_fb = tools["submit_doctor_feedback"](doctor_id="doc-1", rating=5, comment="Great")
-        self.assertTrue(good_fb["ok"])
-        self.assertEqual(client.call_log[2][1][0][1]["patient_id"], "patient-123")
+        # Notifications read & mark read
+        notifs = tools["get_my_notifications"](unread_only=True)
+        self.assertTrue(notifs["ok"])
+        self.assertGreaterEqual(notifs["unread_count"], 1)
+        marked = tools["mark_notifications_read"]()
+        self.assertTrue(marked["ok"])
+        self.assertEqual(
+            tools["get_my_notifications"](unread_only=True)["unread_count"], 0
+        )
 
 
-class TestNurseTools(unittest.TestCase):
+class TestDoctorClinicAndNurseTools(unittest.TestCase):
     def setUp(self) -> None:
         self.settings = Settings(
             gemini_api_key="dummy-key",
             gemini_model=DEFAULT_GEMINI_MODEL,
             supabase_url="https://example.supabase.co",
-            supabase_key="dummy-supabase-key",
+            supabase_key="dummy-sb-key",
         )
-        self.nurse = UserContext(user_id="nurse-1", role="nurse", clinic_id="clinic-9")
+        # Note: clinic_id is intentionally omitted to verify auto-resolution via clinics.owner_id!
+        self.doctor_user = UserContext(user_id="owner-1", role="doctor", clinic_id=None)
 
-    def _nurse_tools(self, client: FakeSupabaseClient) -> dict:
+    def _doctor_tools(self, db: FakeSupabaseClient) -> dict:
         return {
             fn.__name__: fn
             for fn in build_tools_for_user(
-                user=self.nurse,
+                user=self.doctor_user,
                 settings=self.settings,
-                supabase_client=client,  # type: ignore[arg-type]
+                supabase_client=db,
             )
         }
 
-    def test_schedule_appointment_success_and_conflict(self) -> None:
-        # Call 1: conflict check returns empty -> Call 2: insert returns appointment
-        # Call 3: conflict check returns existing appointment -> rejected
-        client = FakeSupabaseClient(
-            responses=[
-                [],
-                [{"id": "appt-new", "clinic_id": "clinic-9", "patient_id": "p1", "doctor_id": "d1"}],
-                [{"id": "appt-new"}],
-            ]
-        )
-        tools = self._nurse_tools(client)
+    def test_doctor_clinic_overview_settings_working_hours_and_profile(self) -> None:
+        db = _sample_supabase()
+        tools = self._doctor_tools(db)
 
-        created = tools["schedule_appointment"](
-            patient_id="p1",
-            doctor_id="d1",
-            scheduled_at="2026-12-20T14:00:00Z",
-            reason="Checkup",
+        overview = tools["get_my_clinic_overview"]()
+        self.assertTrue(overview["ok"])
+        self.assertEqual(overview["clinic"]["id"], 1)
+        self.assertEqual(overview["total_patients"], 2)
+        self.assertEqual(overview["today_summary"]["total_appointments"], 3)
+
+        upd_prof = tools["update_clinic_profile"](price=400.0, area="وسط البلد")
+        self.assertTrue(upd_prof["ok"])
+        self.assertEqual(upd_prof["clinic"]["price"], 400.0)
+        self.assertEqual(upd_prof["clinic"]["area"], "وسط البلد")
+
+        upd_cfg = tools["update_clinic_settings"](
+            daily_limit=30, average_visit_minutes=12, break_start="17:30", break_end="18:00"
+        )
+        self.assertTrue(upd_cfg["ok"])
+        self.assertEqual(upd_cfg["settings"]["daily_limit"], 30)
+        self.assertEqual(upd_cfg["settings"]["break_start"], "17:30:00")
+
+        upd_wh = tools["update_working_hours"](
+            weekday=2, enabled=True, start_time="14:00", end_time="21:00"
+        )
+        self.assertTrue(upd_wh["ok"])
+        self.assertEqual(upd_wh["working_day"]["weekday"], 2)
+        self.assertTrue(upd_wh["working_day"]["enabled"])
+
+        closed = tools["update_clinic_closure"](temporary_closure=True)
+        self.assertTrue(closed["ok"])
+        self.assertTrue(closed["settings"]["temporary_closure"])
+        self.assertFalse(closed["settings"]["is_open"])
+
+    def test_manual_booking_queue_reorder_status_notes_reschedule_and_isolation(self) -> None:
+        db = _sample_supabase()
+        tools = self._doctor_tools(db)
+
+        # Create a manual walk-in booking
+        created = tools["create_manual_appointment"](
+            patient_name="سارة علي",
+            phone="01001234567",
+            date="2026-12-20",
+            period_id="night",
+            notes="حالة عاجلة",
         )
         self.assertTrue(created["ok"])
-        self.assertEqual(client.call_log[1][1][0][1]["clinic_id"], "clinic-9")
+        new_id = created["appointment"]["id"]
+        self.assertEqual(created["appointment"]["queue_number"], 4)
+        self.assertEqual(created["appointment"]["source"], "manual")
+        self.assertIsNotNone(created["clinic_patient"])
 
-        conflict = tools["schedule_appointment"](
-            patient_id="p2",
-            doctor_id="d1",
-            scheduled_at="2026-12-20T14:00:00Z",
+        # Reorder new booking to position 1 among active appointments (appt-2, appt-3, new_id)
+        reordered = tools["reorder_queue_appointment"](
+            appointment_id_or_ref=new_id, new_queue_number=1
         )
-        self.assertFalse(conflict["ok"])
-        self.assertIn("already has", conflict["error"])
-
-    def test_reorder_appointment_shifts_queue_numbers_and_priority(self) -> None:
-        client = FakeSupabaseClient(
-            responses=[
-                [
-                    {"id": "q1", "patient_id": "p1", "queue_number": 1, "status": "waiting", "priority": "normal"},
-                    {"id": "q2", "patient_id": "p2", "queue_number": 2, "status": "waiting", "priority": "normal"},
-                    {"id": "q3", "patient_id": "p3", "queue_number": 3, "status": "waiting", "priority": "normal"},
-                ],
-                [{"id": "q3", "queue_number": 1, "priority": "urgent"}],
-                [{"id": "q1", "queue_number": 2}],
-                [{"id": "q2", "queue_number": 3}],
-            ]
+        self.assertTrue(reordered["ok"])
+        self.assertEqual(
+            [a["id"] for a in reordered["queue"]], [new_id, "appt-2", "appt-3"]
         )
-        tools = self._nurse_tools(client)
+        self.assertEqual([a["queue_number"] for a in reordered["queue"]], [1, 2, 3])
 
-        res = tools["reorder_appointment"](
-            queue_entry_id="q3",
-            new_queue_number=1,
-            priority="urgent",
+        # Status progression sets started_at & completed_at
+        in_prog = tools["update_appointment_status"](
+            appointment_id_or_ref=new_id, status="in_progress"
         )
-        self.assertTrue(res["ok"])
-        self.assertEqual(res["moved_entry_id"], "q3")
-        self.assertEqual(res["new_queue_number"], 1)
-        self.assertEqual([item["id"] for item in res["queue"]], ["q3", "q1", "q2"])
-        self.assertEqual([item["queue_number"] for item in res["queue"]], [1, 2, 3])
-        self.assertEqual(res["queue"][0]["priority"], "urgent")
+        self.assertTrue(in_prog["ok"])
+        self.assertIsNotNone(in_prog["appointment"]["started_at"])
 
-    def test_check_in_reschedule_and_vitals(self) -> None:
-        client = FakeSupabaseClient(
-            responses=[
-                [{"id": "a1", "clinic_id": "clinic-9", "patient_id": "p1", "doctor_id": "d1", "status": "scheduled"}],
-                [{"id": "a1", "status": "checked_in"}],
-                [{"queue_number": 4}],
-                [{"id": "q5", "queue_number": 5, "priority": "urgent"}],
-                [{"id": "a1", "scheduled_at": "2026-12-21T11:00:00Z", "status": "scheduled"}],
-                [{"id": "v1", "patient_id": "p1", "blood_pressure": "120/80"}],
-            ]
+        notes_upd = tools["update_appointment_notes"](
+            appointment_id_or_ref=new_id, notes="ضغط طبيعي", append=True
         )
-        tools = self._nurse_tools(client)
+        self.assertTrue(notes_upd["ok"])
+        self.assertIn("حالة عاجلة", notes_upd["appointment"]["notes"])
+        self.assertIn("ضغط طبيعي", notes_upd["appointment"]["notes"])
 
-        ci = tools["check_in_patient"](appointment_id="a1", priority="urgent")
-        self.assertTrue(ci["ok"])
-        self.assertEqual(ci["queue_entry"]["queue_number"], 5)
-
-        rs = tools["reschedule_appointment"](
-            appointment_id="a1",
-            new_scheduled_at="2026-12-21T11:00:00Z",
-            reason="Doctor delayed",
+        comp = tools["update_appointment_status"](
+            appointment_id_or_ref=new_id, status="completed"
         )
-        self.assertTrue(rs["ok"])
+        self.assertTrue(comp["ok"])
+        self.assertIsNotNone(comp["appointment"]["completed_at"])
 
-        vt = tools["record_patient_vitals"](
-            patient_id="p1",
-            blood_pressure="120/80",
-            heart_rate=74,
-            temperature_c=36.8,
+        # Cross-tenant isolation: cannot touch clinic 2's appointment
+        cross = tools["update_appointment_status"](
+            appointment_id_or_ref="appt-other", status="cancelled"
         )
-        self.assertTrue(vt["ok"])
-        self.assertEqual(client.call_log[-1][1][0][1]["recorded_by"], "nurse-1")
+        self.assertFalse(cross["ok"])
 
-
-class TestDoctorToolsAndSchemas(unittest.TestCase):
-    def setUp(self) -> None:
-        self.settings = Settings(
-            gemini_api_key="dummy-key",
-            gemini_model=DEFAULT_GEMINI_MODEL,
-            supabase_url="https://example.supabase.co",
-            supabase_key="dummy-supabase-key",
+        # Reschedule appt-3 to new date -> queue_number becomes 1
+        resched = tools["reschedule_appointment"](
+            appointment_id_or_ref="ref-3",
+            new_date="2026-12-25",
+            new_period_id="evening",
+            reason="طلب المريض",
         )
-        self.doctor = UserContext(user_id="doc-77", role="doctor", clinic_id="clinic-9")
+        self.assertTrue(resched["ok"])
+        self.assertEqual(resched["appointment"]["appointment_date"], "2026-12-25")
+        self.assertEqual(resched["appointment"]["queue_number"], 1)
+        self.assertEqual(resched["appointment"]["period_id"], "evening")
 
-    def test_doctor_clinical_writes_lock_doctor_id(self) -> None:
-        client = FakeSupabaseClient(
-            responses=[
-                [{"id": "a1", "notes": "Cleared for discharge", "status": "completed"}],
-                [{"id": "rx1", "medication_name": "Amoxicillin"}],
-                [{"id": "lab1", "test_name": "CBC", "status": "pending"}],
-                [{"id": "fb1", "rating": 5, "comment": "Excellent"}],
-            ]
+    def test_patients_roster_history_finances_analytics_and_reviews(self) -> None:
+        db = _sample_supabase()
+        tools = self._doctor_tools(db)
+
+        roster = tools["list_clinic_patients"]()
+        self.assertTrue(roster["ok"])
+        self.assertEqual(roster["count"], 2)  # Clinic 2's patient is never leaked
+
+        hist = tools["get_patient_history"](query="01013671031")
+        self.assertTrue(hist["ok"])
+        self.assertEqual(len(hist["matched_patients"]), 1)
+        self.assertEqual(hist["summary"]["total_appointments"], 2)
+        self.assertEqual(hist["summary"]["completed_visits"], 1)
+        self.assertEqual(hist["summary"]["total_spend"], 350.0)
+
+        added = tools["add_or_update_clinic_patient"](
+            full_name="خالد حسن", phone="01234567890", email="khaled@example.com"
         )
-        tools = {
-            fn.__name__: fn
-            for fn in build_tools_for_user(
-                user=self.doctor,
-                settings=self.settings,
-                supabase_client=client,  # type: ignore[arg-type]
-            )
-        }
+        self.assertTrue(added["ok"])
+        self.assertEqual(added["action"], "created")
 
-        upd = tools["update_appointment_notes"](
-            appointment_id="a1",
-            notes="Cleared for discharge",
-            status="completed",
+        # Financial transactions
+        tx_rec = tools["record_financial_transaction"](
+            transaction_type="expense",
+            amount=100.0,
+            category="supplies",
+            payment_method="cash",
+            transaction_date="2026-12-20",
+            description="مستلزمات طبية",
         )
-        self.assertTrue(upd["ok"])
-        self.assertIn(("eq", "doctor_id", "doc-77"), client.call_log[0][1])
+        self.assertTrue(tx_rec["ok"])
 
-        rx = tools["create_prescription"](
-            patient_id="p1",
-            medication_name="Amoxicillin",
-            dosage="500mg",
-            frequency="Every 8 hours",
-            duration="7 days",
+        txs = tools["get_financial_transactions"]()
+        self.assertTrue(txs["ok"])
+        self.assertEqual(txs["totals"]["total_income"], 350.0)
+        self.assertEqual(txs["totals"]["total_expense"], 100.0)
+        self.assertEqual(txs["totals"]["net_balance"], 250.0)
+
+        # Analytics report
+        analytics = tools["get_clinic_analytics"]()
+        self.assertTrue(analytics["ok"])
+        self.assertEqual(analytics["appointments_summary"]["total"], 3)
+        self.assertEqual(
+            analytics["appointments_summary"]["average_actual_visit_minutes"], 15.0
         )
-        self.assertTrue(rx["ok"])
-        self.assertEqual(client.call_log[1][1][0][1]["doctor_id"], "doc-77")
+        self.assertEqual(
+            analytics["financial_summary"]["completed_appointments_revenue"], 350.0
+        )
+        self.assertEqual(analytics["financial_summary"]["recorded_net_balance"], 250.0)
+        self.assertEqual(analytics["rating_summary"]["average_rating"], 5.0)
 
-        lab = tools["order_lab_test"](patient_id="p1", test_name="CBC")
-        self.assertTrue(lab["ok"])
-        self.assertEqual(client.call_log[2][1][0][1]["doctor_id"], "doc-77")
-
-        fb = tools["get_my_feedbacks"]()
-        self.assertTrue(fb["ok"])
-        self.assertEqual(fb["average_rating"], 5.0)
+        # Reviews
+        revs = tools["get_my_clinic_reviews"]()
+        self.assertTrue(revs["ok"])
+        self.assertEqual(revs["count"], 1)
 
     def test_all_roles_produce_valid_gemini_json_schemas_and_strict_isolation(self) -> None:
         genai_client = genai.Client(api_key="dummy-key")
         role_tool_sets: dict[str, set[str]] = {}
 
-        for role in ("patient", "nurse", "doctor"):
-            user = UserContext(user_id=f"{role}-1", role=role, clinic_id="clinic-1")
+        for role in ("patient", "clinic", "nurse", "doctor"):
+            user = UserContext(user_id=f"{role}-1", role=role, clinic_id=1)
             fns = build_tools_for_user(user=user, settings=self.settings)
             role_tool_sets[role] = {fn.__name__ for fn in fns}
             for fn in fns:
@@ -392,60 +777,102 @@ class TestDoctorToolsAndSchemas(unittest.TestCase):
                 self.assertEqual(decl.name, fn.__name__)
                 self.assertTrue(decl.description)
 
-        # Verify requested tools exist in the right roles and never leak across roles
-        self.assertIn("list_doctors", role_tool_sets["patient"])
-        self.assertIn("get_doctor_feedbacks", role_tool_sets["patient"])
-        self.assertNotIn("schedule_appointment", role_tool_sets["patient"])
-        self.assertNotIn("reorder_appointment", role_tool_sets["patient"])
-        self.assertNotIn("create_prescription", role_tool_sets["patient"])
+        # Patient tools are strictly isolated from clinic/doctor management tools
+        self.assertIn("list_clinics", role_tool_sets["patient"])
+        self.assertIn("create_my_appointment", role_tool_sets["patient"])
+        self.assertIn("get_my_queue_status", role_tool_sets["patient"])
+        self.assertIn("submit_clinic_review", role_tool_sets["patient"])
+        self.assertIn("get_my_notifications", role_tool_sets["patient"])
+        self.assertNotIn("create_manual_appointment", role_tool_sets["patient"])
+        self.assertNotIn("get_clinic_analytics", role_tool_sets["patient"])
+        self.assertNotIn("record_financial_transaction", role_tool_sets["patient"])
 
-        self.assertIn("schedule_appointment", role_tool_sets["nurse"])
-        self.assertIn("reorder_appointment", role_tool_sets["nurse"])
-        self.assertNotIn("create_prescription", role_tool_sets["nurse"])
+        # Doctor & clinic get full management + analytics + finance + reviews suite
+        for staff_role in ("doctor", "clinic"):
+            self.assertIn("get_my_clinic_overview", role_tool_sets[staff_role])
+            self.assertIn("get_clinic_analytics", role_tool_sets[staff_role])
+            self.assertIn("record_financial_transaction", role_tool_sets[staff_role])
+            self.assertIn("get_patient_history", role_tool_sets[staff_role])
+            self.assertIn("update_working_hours", role_tool_sets[staff_role])
+            self.assertNotIn("create_my_appointment", role_tool_sets[staff_role])
 
-        self.assertIn("create_prescription", role_tool_sets["doctor"])
-        self.assertIn("get_my_feedbacks", role_tool_sets["doctor"])
-        self.assertNotIn("reorder_appointment", role_tool_sets["doctor"])
+        # Nurse gets queue/booking/roster tools but NOT finance or clinic profile/closure edits
+        self.assertIn("reorder_queue_appointment", role_tool_sets["nurse"])
+        self.assertIn("list_clinic_patients", role_tool_sets["nurse"])
+        self.assertNotIn("record_financial_transaction", role_tool_sets["nurse"])
+        self.assertNotIn("update_clinic_closure", role_tool_sets["nurse"])
+        self.assertNotIn("update_clinic_profile", role_tool_sets["nurse"])
 
 
 class TestFastAPIServer(unittest.TestCase):
-    def _build_client(self, *, allow_dev_auth: bool = True) -> TestClient:
+    def _build_client(
+        self,
+        *,
+        allow_dev_auth: bool = True,
+        fake_db: FakeSupabaseClient | None = None,
+        captured_histories: list | None = None,
+    ) -> TestClient:
         settings = Settings(
             gemini_api_key="dummy-key",
             gemini_model=DEFAULT_GEMINI_MODEL,
             supabase_url="https://example.supabase.co",
-            supabase_key="dummy-supabase-key",
+            supabase_key="dummy-sb-key",
             allow_dev_auth_headers=allow_dev_auth,
         )
+        db = fake_db if fake_db is not None else _sample_supabase()
+        repo = ConversationRepository(settings, supabase_client=db)
 
-        def fake_agent_factory(user: UserContext) -> BasicAgent:
+        def fake_agent_factory(user: UserContext, *, history=None) -> BasicAgent:
+            if captured_histories is not None:
+                captured_histories.append(list(history or []))
             mock_chat = MagicMock()
             mock_chat.send_message.side_effect = lambda msg: SimpleNamespace(
                 text=f"[{user.role}:{user.user_id}] Echo: {msg}"
             )
+
+            def fake_stream(msg: str):
+                yield SimpleNamespace(text="Hello ")
+                yield SimpleNamespace(text=f"{user.role}: ")
+                yield SimpleNamespace(text=msg)
+
+            mock_chat.send_message_stream.side_effect = fake_stream
             mock_genai = MagicMock()
             mock_genai.chats.create.return_value = mock_chat
-            return BasicAgent(user=user, settings=settings, genai_client=mock_genai)
+            return BasicAgent(
+                user=user,
+                settings=settings,
+                history=history,
+                supabase_client=db,
+                genai_client=mock_genai,
+            )
 
-        app = create_app(settings=settings, agent_factory=fake_agent_factory)
+        app = create_app(
+            settings=settings,
+            agent_factory=fake_agent_factory,
+            conversation_repository=repo,
+        )
         return TestClient(app)
 
     def test_health_and_role_tools_endpoints(self) -> None:
         client = self._build_client()
-        self.assertEqual(client.get("/health").status_code, 200)
+        health = client.get("/health")
+        self.assertEqual(health.status_code, 200)
+        self.assertEqual(health.json()["conversation_storage"], "supabase")
 
-        nurse_tools = client.get(
+        doc_resp = client.get(
             "/me/tools",
             headers={
-                "X-Dev-User-Id": "n1",
-                "X-Dev-Role": "nurse",
-                "X-Dev-Clinic-Id": "c1",
+                "X-Dev-User-Id": "owner-1",
+                "X-Dev-Role": "doctor",
+                "X-Dev-Clinic-Id": "1",
             },
-        ).json()["tools"]
-        self.assertIn("schedule_appointment", nurse_tools)
-        self.assertIn("reorder_appointment", nurse_tools)
-        self.assertIn("list_doctors", nurse_tools)
-        self.assertIn("get_doctor_feedbacks", nurse_tools)
+        )
+        self.assertEqual(doc_resp.status_code, 200)
+        body = doc_resp.json()
+        self.assertEqual(body["clinic_id"], 1)
+        self.assertIn("get_clinic_analytics", body["tools"])
+        self.assertIn("get_patient_history", body["tools"])
+        self.assertIn("list_clinics", body["tools"])
 
     def test_auth_blocked_when_dev_headers_disabled(self) -> None:
         client = self._build_client(allow_dev_auth=False)
@@ -455,17 +882,118 @@ class TestFastAPIServer(unittest.TestCase):
         )
         self.assertEqual(resp.status_code, 401)
 
-    def test_chat_and_session_isolation(self) -> None:
-        client = self._build_client()
-        p1 = {"X-Dev-User-Id": "p1", "X-Dev-Role": "patient"}
-        p2 = {"X-Dev-User-Id": "p2", "X-Dev-Role": "patient"}
+    def test_chat_persists_to_db_isolates_users_and_rehydrates_after_restart(self) -> None:
+        db = _sample_supabase()
+        histories_run1: list = []
+        client1 = self._build_client(fake_db=db, captured_histories=histories_run1)
+        p1 = {"X-Dev-User-Id": "patient-1", "X-Dev-Role": "patient"}
+        p2 = {"X-Dev-User-Id": "patient-2", "X-Dev-Role": "patient"}
 
-        r1 = client.post("/chat", json={"message": "List doctors"}, headers=p1)
+        r1 = client1.post("/chat", json={"message": "اعرض العيادات"}, headers=p1)
         self.assertEqual(r1.status_code, 200)
         sid = r1.json()["session_id"]
 
-        self.assertFalse(client.delete(f"/sessions/{sid}", headers=p2).json()["deleted"])
-        self.assertTrue(client.delete(f"/sessions/{sid}", headers=p1).json()["deleted"])
+        # Verify saved in DB & retrievable via GET /sessions and GET /sessions/{id}/messages
+        sessions_resp = client1.get("/sessions", headers=p1)
+        self.assertEqual(sessions_resp.status_code, 200)
+        sessions = sessions_resp.json()["sessions"]
+        self.assertEqual(len(sessions), 1)
+        self.assertEqual(sessions[0]["session_id"], sid)
+        self.assertEqual(sessions[0]["title"], "اعرض العيادات")
+        self.assertEqual(sessions[0]["message_count"], 2)
+
+        msgs_resp = client1.get(f"/sessions/{sid}/messages", headers=p1)
+        self.assertEqual(msgs_resp.status_code, 200)
+        msgs = msgs_resp.json()["messages"]
+        self.assertEqual(len(msgs), 2)
+        self.assertEqual(msgs[0]["sender"], "user")
+        self.assertEqual(msgs[0]["content"], "اعرض العيادات")
+        self.assertEqual(msgs[1]["sender"], "assistant")
+
+        # User p2 cannot read or delete p1's conversation
+        self.assertEqual(client1.get(f"/sessions/{sid}/messages", headers=p2).status_code, 404)
+        self.assertFalse(client1.delete(f"/sessions/{sid}", headers=p2).json()["deleted"])
+
+        # Simulate server restart (new FastAPI app sharing same DB) -> resumes & rehydrates history!
+        histories_run2: list = []
+        client2 = self._build_client(fake_db=db, captured_histories=histories_run2)
+        r2 = client2.post(
+            "/chat",
+            json={"session_id": sid, "message": "احجز في العيادة الأولى"},
+            headers=p1,
+        )
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(r2.json()["session_id"], sid)
+        self.assertEqual(len(histories_run2), 1)
+        self.assertEqual(len(histories_run2[0]), 2)  # Previous user + assistant turn restored!
+
+        # Delete removes from DB as well
+        self.assertTrue(client2.delete(f"/sessions/{sid}", headers=p1).json()["deleted"])
+        self.assertEqual(client2.get(f"/sessions/{sid}/messages", headers=p1).status_code, 404)
+
+    def test_chat_stream_emits_sse_and_saves_messages_to_db(self) -> None:
+        db = _sample_supabase()
+        client = self._build_client(fake_db=db)
+        headers = {"X-Dev-User-Id": "owner-1", "X-Dev-Role": "doctor", "X-Dev-Clinic-Id": "1"}
+
+        with client.stream(
+            "POST",
+            "/chat/stream",
+            json={"message": "ملخص العيادة اليوم"},
+            headers=headers,
+        ) as resp:
+            self.assertEqual(resp.status_code, 200)
+            self.assertIn("text/event-stream", resp.headers["content-type"])
+            raw_body = "".join(resp.iter_text())
+
+        self.assertIn("event: session", raw_body)
+        self.assertIn("event: delta", raw_body)
+        self.assertIn('"text": "Hello "', raw_body)
+        self.assertIn('"text": "doctor: "', raw_body)
+        self.assertIn('"text": "ملخص العيادة اليوم"', raw_body)
+        self.assertIn("event: done", raw_body)
+        self.assertIn('"reply": "Hello doctor: ملخص العيادة اليوم"', raw_body)
+
+        # Verify streamed conversation was saved in the DB!
+        sessions = client.get("/sessions", headers=headers).json()["sessions"]
+        self.assertEqual(len(sessions), 1)
+        self.assertEqual(sessions[0]["message_count"], 2)
+        self.assertEqual(sessions[0]["clinic_id"], 1)
+
+    def test_sqlite_fallback_persists_conversations_when_supabase_tables_missing(self) -> None:
+        class MissingTableSupabase:
+            def table(self, name: str):
+                raise RuntimeError("PGRST205: Could not find the table 'public.agent_conversations'")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            settings = Settings(
+                gemini_api_key="dummy-key",
+                gemini_model=DEFAULT_GEMINI_MODEL,
+                supabase_url="https://example.supabase.co",
+                supabase_key="dummy-key",
+            )
+            repo = ConversationRepository(
+                settings,
+                supabase_client=MissingTableSupabase(),
+                sqlite_path=Path(tmpdir) / "conv.db",
+            )
+            user = UserContext(user_id="patient-1", role="patient")
+            sid = repo.ensure_conversation(user)
+            self.assertEqual(repo.storage_backend, "sqlite_fallback")
+            repo.append_message(user, sid, "user", "مرحبا")
+            repo.append_message(user, sid, "assistant", "أهلاً بك!", tool_calls=[{"name": "list_clinics"}])
+
+            convs = repo.list_conversations(user, role="patient")
+            self.assertEqual(len(convs), 1)
+            self.assertEqual(convs[0]["title"], "مرحبا")
+            self.assertEqual(convs[0]["message_count"], 2)
+
+            msgs = repo.get_messages(user, sid)
+            self.assertIsNotNone(msgs)
+            self.assertEqual(len(msgs), 2)
+            self.assertEqual(msgs[1]["tool_calls"], [{"name": "list_clinics"}])
+            self.assertTrue(repo.delete_conversation(user, sid))
+            self.assertIsNone(repo.get_messages(user, sid))
 
 
 if __name__ == "__main__":

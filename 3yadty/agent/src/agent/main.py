@@ -17,7 +17,7 @@ def _log_tool_call(name: str, args: dict[str, Any]) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agent",
-        description="CLI client for testing the role-scoped 3yadty Gemini agent.",
+        description="CLI client for testing the role-scoped 3yadty Gemini agent backed by Supabase.",
     )
     parser.add_argument(
         "prompt",
@@ -26,19 +26,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--role",
-        choices=["patient", "nurse", "doctor"],
+        choices=["patient", "clinic", "nurse", "doctor"],
         default="patient",
         help="Simulated user role for local CLI testing (default: patient).",
     )
     parser.add_argument(
         "--user-id",
         default="dev-user-1",
-        help="Simulated user ID for local CLI testing.",
+        help="Simulated Supabase profile/auth UUID for local CLI testing.",
     )
     parser.add_argument(
         "--clinic-id",
+        type=int,
         default=None,
-        help="Optional simulated clinic ID (for nurse/doctor testing).",
+        help="Optional integer clinic ID (auto-resolved from clinics.owner_id if omitted).",
     )
     parser.add_argument(
         "--model",

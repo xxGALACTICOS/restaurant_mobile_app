@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+
 from dotenv import load_dotenv
 
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
@@ -25,9 +26,9 @@ class Settings:
     """Application settings loaded from environment variables / .env."""
 
     gemini_api_key: str | None
-    gemini_model: str
-    supabase_url: str | None
-    supabase_key: str | None
+    gemini_model: str = DEFAULT_GEMINI_MODEL
+    supabase_url: str | None = None
+    supabase_key: str | None = None
     allow_dev_auth_headers: bool = False
     cors_origins: tuple[str, ...] = ("*",)
 
@@ -44,7 +45,12 @@ class Settings:
             or DEFAULT_GEMINI_MODEL
         )
         supabase_url = (os.getenv("SUPABASE_URL") or "").strip() or None
-        supabase_key = (os.getenv("SUPABASE_KEY") or "").strip() or None
+        supabase_key = (
+            os.getenv("SUPABASE_KEY")
+            or os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+            or os.getenv("SUPABASE_ANON_KEY")
+            or ""
+        ).strip() or None
         allow_dev_auth_headers = _parse_bool(
             os.getenv("ALLOW_DEV_AUTH_HEADERS"),
             default=False,
@@ -67,9 +73,9 @@ class Settings:
             )
         return self.gemini_api_key
 
-    def require_supabase_credentials(self) -> tuple[str, str]:
+    def require_supabase_config(self) -> tuple[str, str]:
         if not self.supabase_url or not self.supabase_key:
             raise ValueError(
-                "Missing Supabase credentials. Set SUPABASE_URL and SUPABASE_KEY in .env."
+                "Missing Supabase configuration. Set SUPABASE_URL and SUPABASE_KEY in .env."
             )
         return self.supabase_url, self.supabase_key
