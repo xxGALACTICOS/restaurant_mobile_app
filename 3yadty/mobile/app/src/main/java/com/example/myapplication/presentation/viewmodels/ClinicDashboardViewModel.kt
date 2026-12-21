@@ -1,7 +1,15 @@
 package com.example.myapplication.presentation.viewmodels
 
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import com.example.myapplication.data.repository.ClinicAppointmentsMockRepository
+import com.example.myapplication.data.repository.ClinicFinanceMockRepository
+import com.example.myapplication.data.repository.SupabaseDataRepository
 import com.example.myapplication.data.repository.AppointmentCategory
 import com.example.myapplication.data.repository.AppointmentStatus
 
@@ -14,8 +22,38 @@ data class DashboardAppointment(
 )
 
 class ClinicDashboardViewModel : ViewModel() {
-    val clinicName = "عيادة النور التخصصية"
-    val doctorName = "د. أحمد محمد"
+    var clinicName by mutableStateOf("العيادة")
+        private set
+    var doctorName by mutableStateOf("الطبيب")
+        private set
+    var specialization by mutableStateOf("")
+        private set
+
+    var loading by mutableStateOf(true)
+        private set
+    var error by mutableStateOf<String?>(null)
+        private set
+
+    init {
+        viewModelScope.launch {
+            try {
+                ClinicAppointmentsMockRepository.refreshFromSupabase()
+                val clinicId = SupabaseDataRepository.currentClinicId()
+                val clinic = SupabaseDataRepository.clinic(clinicId)
+                    ?: throw IllegalStateException("لم يتم العثور على بيانات العيادة.")
+                clinicName = clinic["name"]?.toString().orEmpty().ifBlank { "العيادة" }
+                doctorName = clinic["doctor_name"]?.toString().orEmpty().ifBlank { "الطبيب" }
+                specialization = clinic["specialty"]?.toString().orEmpty()
+                ClinicFinanceMockRepository.refreshFromSupabase()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "تعذر تحميل بيانات لوحة التحكم."
+            } finally {
+                loading = false
+            }
+        }
+    }
 
     val currentPatientName: String
         get() = ClinicAppointmentsMockRepository.currentQueueAppointment?.patientName ?: "لا يوجد مريض حالياً"

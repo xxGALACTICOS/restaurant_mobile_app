@@ -5,6 +5,8 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,6 +19,7 @@ import com.example.myapplication.data.repository.ClinicFinanceMockRepository
 import com.example.myapplication.data.repository.ClinicFinancialTransaction
 import com.example.myapplication.data.repository.FinanceTransactionType
 import com.example.myapplication.ui.theme.MyApplicationTheme
+import com.example.myapplication.core.InputValidation
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -32,10 +35,19 @@ class AddFinancialTransactionActivity : ComponentActivity() {
                 AddFinancialTransactionScreen(
                     initialType = initialType,
                     onBack = { finish() },
-                    onSave = { transaction ->
-                        ClinicFinanceMockRepository.addTransaction(transaction)
-                        Toast.makeText(this, "تم حفظ المعاملة بنجاح", Toast.LENGTH_SHORT).show()
-                        finish()
+                    onSave = { transaction, onComplete ->
+                        lifecycleScope.launch {
+                            try {
+                                ClinicFinanceMockRepository.addTransactionRemote(transaction)
+                                Toast.makeText(this@AddFinancialTransactionActivity, "تم حفظ المعاملة بنجاح", Toast.LENGTH_SHORT).show()
+                                onComplete(null)
+                                finish()
+                            } catch (error: Exception) {
+                                val message = error.message ?: "تعذر حفظ المعاملة"
+                                onComplete(message)
+                                Toast.makeText(this@AddFinancialTransactionActivity, message, Toast.LENGTH_LONG).show()
+                            }
+                        }
                     }
                 )
             }
@@ -48,9 +60,11 @@ class AddFinancialTransactionActivity : ComponentActivity() {
 private fun AddFinancialTransactionScreen(
     initialType: FinanceTransactionType,
     onBack: () -> Unit,
-    onSave: (ClinicFinancialTransaction) -> Unit
+    onSave: (ClinicFinancialTransaction, (String?) -> Unit) -> Unit
 ) {
     var type by remember { mutableStateOf(initialType) }
+    var saving by remember { mutableStateOf(false) }
+    var saveError by remember { mutableStateOf<String?>(null) }
     var amount by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("") }
     var date by remember { mutableStateOf(SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())) }
@@ -80,27 +94,35 @@ private fun AddFinancialTransactionScreen(
             ) {
                 Button(
                     onClick = {
-                        val parsedAmount = amount.toDoubleOrNull()
-                        amountError = if (parsedAmount == null || parsedAmount <= 0) "أدخل مبلغاً صحيحاً أكبر من صفر" else null
-                        categoryError = if (category.isBlank()) "اختر التصنيف" else null
-                        dateError = if (date.isBlank()) "أدخل التاريخ" else null
-                        if (amountError == null && categoryError == null && dateError == null) {
+                        if (saving) return@Button
+                        val parsedAmount = amount.trim().toDoubleOrNull()
+                        amountError = if (!InputValidation.isValidPositiveAmount(amount, 99_999_999.99)) "أدخل مبلغاً صحيحاً أكبر من صفر" else null
+                        categoryError = if (category !in categories) "اختر تصنيفاً صحيحاً" else null
+                        val validDate = InputValidation.isValidIsoDate(date)
+                        dateError = if (!validDate) "\u0623\u062f\u062e\u0644 \u062a\u0627\u0631\u064a\u062e\u0627\u064b \u0635\u062d\u064a\u062d\u0627\u064b \u0628\u0635\u064a\u063a\u0629 YYYY-MM-DD" else null
+                        if (amountError == null && categoryError == null && dateError == null && parsedAmount != null) {
+                            saving = true
+                            saveError = null
                             onSave(
                                 ClinicFinancialTransaction(
                                     type = type,
-                                    amount = parsedAmount!!,
+                                    amount = parsedAmount,
                                     category = category,
-                                    date = date,
+                                    date = date.trim(),
                                     paymentMethod = paymentMethod,
-                                    description = description.trim(),
-                                    notes = notes.trim()
+                                    description = description.trim().take(200),
+                                    notes = notes.trim().take(1000)
                                 )
-                            )
+                            ) { error ->
+                                saving = false
+                                saveError = error
+                            }
                         }
                     },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).height(52.dp),
-                    shape = RoundedCornerShape(12.dp)
-                ) { Text("حفظ المعاملة") }
+                    shape = RoundedCornerShape(12.dp),
+                    enabled = !saving
+                ) { Text(if (saving) "جارٍ الحفظ..." else "حفظ المعاملة") }
             }
         }
     ) { padding ->
@@ -108,6 +130,8 @@ private fun AddFinancialTransactionScreen(
             Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            saveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (saving) LinearProgressIndicator(Modifier.fillMaxWidth())
             Text("نوع المعاملة", style = MaterialTheme.typography.titleMedium)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 listOf(FinanceTransactionType.INCOME, FinanceTransactionType.EXPENSE).forEach { option ->
@@ -125,7 +149,7 @@ private fun AddFinancialTransactionScreen(
             }
 
             OutlinedTextField(
-                value = amount, onValueChange = { amount = it; amountError = null },
+                value = amount, onValueChange = { amount = it.take(16); amountError = null; saveError = null },
                 modifier = Modifier.fillMaxWidth(), label = { Text("المبلغ (ج.م)") },
                 placeholder = { Text("أدخل المبلغ") }, singleLine = true,
                 isError = amountError != null,
@@ -156,7 +180,7 @@ private fun AddFinancialTransactionScreen(
             }
 
             OutlinedTextField(
-                value = date, onValueChange = { date = it; dateError = null },
+                value = date, onValueChange = { date = it.take(10); dateError = null; saveError = null },
                 modifier = Modifier.fillMaxWidth(), label = { Text("التاريخ") },
                 placeholder = { Text("YYYY-MM-DD") }, singleLine = true,
                 isError = dateError != null,
@@ -174,12 +198,12 @@ private fun AddFinancialTransactionScreen(
             }
 
             OutlinedTextField(
-                value = description, onValueChange = { description = it },
+                value = description, onValueChange = { description = it.take(200) },
                 modifier = Modifier.fillMaxWidth(), label = { Text("الوصف") },
                 placeholder = { Text("اكتب وصف المعاملة") }, singleLine = true
             )
             OutlinedTextField(
-                value = notes, onValueChange = { notes = it },
+                value = notes, onValueChange = { notes = it.take(1000) },
                 modifier = Modifier.fillMaxWidth(), label = { Text("ملاحظات (اختياري)") },
                 placeholder = { Text("أضف أي تفاصيل إضافية") }, minLines = 3
             )

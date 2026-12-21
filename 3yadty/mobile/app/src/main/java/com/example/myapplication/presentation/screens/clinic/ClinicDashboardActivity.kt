@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -22,7 +23,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.myapplication.R
-import com.example.myapplication.data.repository.ClinicMockRepository
 import com.example.myapplication.data.repository.ClinicStatusMockRepository
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,12 +45,19 @@ class ClinicDashboardActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             MyApplicationTheme {
-                val account = ClinicMockRepository.getAccount(this)
+                val vm: ClinicDashboardViewModel = viewModel()
+                LaunchedEffect(Unit) {
+                    runCatching {
+                        ClinicStatusMockRepository.refreshFromSupabase()
+                        clinicOpen = ClinicStatusMockRepository.isOpen(this@ClinicDashboardActivity)
+                    }
+                }
                 ClinicDashboardScreen(
-                    clinicName = account?.clinicName ?: "????? ????? ????????",
-                    doctorName = account?.doctorName ?: "?. ???? ????",
-                    specialization = account?.specialization ?: "\u062C\u0644\u062F\u064A\u0629",
+                    clinicName = vm.clinicName,
+                    doctorName = vm.doctorName,
+                    specialization = vm.specialization,
                     clinicOpen = clinicOpen,
+                    vm = vm,
                     onOpen = { destination ->
                     when (destination) {
                         "المزيد" -> startActivity(Intent(this, ClinicMoreActivity::class.java))
@@ -72,7 +79,7 @@ class ClinicDashboardActivity : ComponentActivity() {
                         }
                         "التحليلات والتقارير" -> {
                             startActivity(
-                                FlutterActivity.withNewEngine()
+                                FlutterActivity.NewEngineIntentBuilder(ClinicAnalyticsFlutterActivity::class.java)
                                     .initialRoute("/analytics")
                                     .build(this)
                             )
@@ -133,7 +140,8 @@ fun ClinicDashboardScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             DashboardHeader(clinicName, doctorName, specialization, clinicOpen)
-
+            if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
 
             Surface(
                 modifier = Modifier.fillMaxWidth(),

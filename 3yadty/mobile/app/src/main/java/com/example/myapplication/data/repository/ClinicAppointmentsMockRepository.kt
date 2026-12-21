@@ -3,15 +3,16 @@ package com.example.myapplication.data.repository
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import java.util.UUID
+import com.example.myapplication.data.repository.SupabaseDataRepository
 
 enum class AppointmentSource(val code: String, val label: String) {
-    APP("APP", "حجز تطبيق"), DIRECT("DIRECT", "حجز مباشر")
+    APP("online", "حجز تطبيق"), DIRECT("manual", "حجز مباشر")
 }
 enum class AppointmentStatus(val code: String, val label: String) {
-    PENDING("PENDING", "في الانتظار"), CONFIRMED("CONFIRMED", "مؤكد"),
-    CHECKED_IN("CHECKED_IN", "تم تسجيل الحضور"), IN_PROGRESS("IN_PROGRESS", "جاري الكشف"),
-    COMPLETED("COMPLETED", "مكتمل"), SKIPPED("SKIPPED", "تم تخطي الدور"),
-    CANCELLED("CANCELLED", "ملغي")
+    PENDING("pending", "في الانتظار"), CONFIRMED("confirmed", "مؤكد"),
+    CHECKED_IN("checked_in", "تم تسجيل الحضور"), IN_PROGRESS("in_progress", "جاري الكشف"),
+    COMPLETED("completed", "مكتمل"), SKIPPED("skipped", "تم تخطي الدور"),
+    CANCELLED("cancelled", "ملغي")
 }
 enum class AppointmentCategory(val code: String, val label: String) {
     TODAY("TODAY", "اليوم"), UPCOMING("UPCOMING", "القادمة"),
@@ -22,7 +23,7 @@ data class ClinicAppointment(
     val patientName: String, val phone: String, val time: String, val queueNumber: Int,
     val source: String, val category: String, val status: String,
     val appointmentDate: String = "", val price: String = "", val notes: String = "",
-    val appointmentId: String = UUID.randomUUID().toString(), val patientId: String? = null,
+    val appointmentId: String = UUID.randomUUID().toString(), val reference: String = "", val patientId: String? = null,
     val startTime: String? = null, val endTime: String? = null,
     val createdAt: Long = System.currentTimeMillis(), val updatedAt: Long = System.currentTimeMillis(),
     val scheduledCategory: String = category
@@ -46,18 +47,55 @@ data class ClinicAppointment(
 }
 
 object ClinicAppointmentsMockRepository {
-    val appointments = mutableStateListOf(
-        ClinicAppointment("نورهان السيد", "01098765432", "02:45 م", 9, "حجز تطبيق", "اليوم", "جاري الكشف"),
-        ClinicAppointment("كريم مصطفى", "01122334455", "03:00 م", 10, "حجز مباشر", "اليوم", "في الانتظار"),
-        ClinicAppointment("أحمد محمود علي", "01012345678", "03:30 م", 12, "حجز تطبيق", "اليوم", "مؤكد"),
-        ClinicAppointment("هالة محمد", "01055556666", "10:00 ص", 13, "حجز تطبيق", "القادمة", "مؤكد"),
-        ClinicAppointment("محمد سمير", "01234567890", "01:30 م", 7, "حجز مباشر", "المكتملة", "مكتمل"),
-        ClinicAppointment("منى عادل", "01111112222", "04:00 م", 14, "حجز تطبيق", "الملغاة", "ملغي")
-    )
+    val appointments = mutableStateListOf<ClinicAppointment>()
+    private val currentQueueId = mutableStateOf<String?>(null)
 
-    private val currentQueueId = mutableStateOf(
-        appointments.firstOrNull { it.scheduledCategory == AppointmentCategory.TODAY.label }?.appointmentId
-    )
+    suspend fun refreshFromSupabase() {
+        val clinicId = SupabaseDataRepository.currentClinicId()
+        val rows = SupabaseDataRepository.appointmentsForClinic(clinicId)
+        val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        val mapped = rows.map { row ->
+            val statusCode = row["status"]?.toString().orEmpty().lowercase()
+            val status = when (statusCode) {
+                "confirmed" -> AppointmentStatus.CONFIRMED.label
+                "checked_in" -> AppointmentStatus.CHECKED_IN.label
+                "in_progress" -> AppointmentStatus.IN_PROGRESS.label
+                "completed" -> AppointmentStatus.COMPLETED.label
+                "skipped" -> AppointmentStatus.SKIPPED.label
+                "cancelled", "canceled" -> AppointmentStatus.CANCELLED.label
+                else -> AppointmentStatus.PENDING.label
+            }
+            val date = row["appointment_date"]?.toString().orEmpty()
+            val category = when {
+                statusCode == "completed" -> AppointmentCategory.COMPLETED.label
+                statusCode == "cancelled" || statusCode == "canceled" -> AppointmentCategory.CANCELLED.label
+                date == today -> AppointmentCategory.TODAY.label
+                else -> AppointmentCategory.UPCOMING.label
+            }
+            val sourceCode = row["source"]?.toString().orEmpty().lowercase()
+            val time = row["scheduled_time"]?.toString()?.take(5).orEmpty()
+                .ifBlank { row["period_id"]?.toString().orEmpty() }
+            ClinicAppointment(
+                patientName = row["patient_name"]?.toString().orEmpty(),
+                phone = row["phone"]?.toString().orEmpty(),
+                time = time,
+                queueNumber = (row["queue_number"] as? Number)?.toInt() ?: 0,
+                source = if (sourceCode == "online") AppointmentSource.APP.label else AppointmentSource.DIRECT.label,
+                category = category,
+                status = status,
+                appointmentDate = date,
+                price = row["visit_price"]?.toString().orEmpty(),
+                notes = row["notes"]?.toString().orEmpty(),
+                appointmentId = row["id"]?.toString().orEmpty(),
+                reference = row["reference"]?.toString().orEmpty(),
+                patientId = row["patient_profile_id"]?.toString(),
+                scheduledCategory = if (date == today) AppointmentCategory.TODAY.label else AppointmentCategory.UPCOMING.label
+            )
+        }
+        appointments.clear()
+        appointments.addAll(mapped)
+        currentQueueId.value = mapped.firstOrNull { it.status == AppointmentStatus.IN_PROGRESS.label }?.appointmentId
+    }
 
     val currentQueueAppointment: ClinicAppointment?
         get() = appointments.firstOrNull { it.appointmentId == currentQueueId.value }

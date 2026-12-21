@@ -2,6 +2,7 @@ package com.example.myapplication.presentation.screens.clinic
 
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -45,6 +46,11 @@ private fun PatientsListScreen(onBack: () -> Unit, onPatientClick: (ClinicPatien
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("الكل") }
     var showFilterDialog by remember { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(Unit) {
+        runCatching { ClinicPatientsMockRepository.refreshFromSupabase() }
+            .onFailure { Toast.makeText(context, it.message ?: "تعذر تحميل المرضى", Toast.LENGTH_LONG).show() }
+    }
     val searchedPatients = ClinicPatientsMockRepository.searchPatients(searchQuery)
     val patients = ClinicPatientsMockRepository.filterPatients(searchedPatients, selectedFilter)
 

@@ -20,20 +20,42 @@ data class ClinicFinancialTransaction(
 )
 
 object ClinicFinanceMockRepository {
-    private val sampleDate = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+    val transactions = mutableStateListOf<ClinicFinancialTransaction>()
 
-    val transactions = mutableStateListOf(
-        ClinicFinancialTransaction(
-            type = FinanceTransactionType.INCOME, amount = 3300.0,
-            category = "كشف طبي", date = sampleDate,
-            paymentMethod = "نقداً", description = "كشوفات اليوم (11 مريض)"
-        ),
-        ClinicFinancialTransaction(
-            type = FinanceTransactionType.EXPENSE, amount = 450.0,
-            category = "مستلزمات طبية", date = sampleDate,
-            paymentMethod = "نقداً", description = "مستلزمات طبية ومعقمات"
-        )
-    )
+    suspend fun refreshFromSupabase() {
+        val clinicId = SupabaseDataRepository.currentClinicId()
+        val rows = SupabaseDataRepository.transactions(clinicId)
+        val mapped = rows.map { row ->
+            val kind = row["type"]?.toString().orEmpty().lowercase()
+            ClinicFinancialTransaction(
+                transactionId = row["id"]?.toString() ?: UUID.randomUUID().toString(),
+                type = if (kind == "income" || kind == "إيراد") FinanceTransactionType.INCOME else FinanceTransactionType.EXPENSE,
+                amount = (row["amount"] as? Number)?.toDouble() ?: row["amount"]?.toString()?.toDoubleOrNull() ?: 0.0,
+                category = row["category"]?.toString().orEmpty(),
+                date = row["transaction_date"]?.toString().orEmpty(),
+                paymentMethod = row["payment_method"]?.toString().orEmpty(),
+                description = row["description"]?.toString().orEmpty(),
+                notes = row["notes"]?.toString().orEmpty()
+            )
+        }
+        transactions.clear()
+        transactions.addAll(mapped.sortedByDescending { it.date })
+    }
+
+    suspend fun addTransactionRemote(transaction: ClinicFinancialTransaction) {
+        val clinicId = SupabaseDataRepository.currentClinicId()
+        SupabaseDataRepository.addTransaction(mapOf(
+            "clinic_id" to clinicId,
+            "type" to if (transaction.type == FinanceTransactionType.INCOME) "income" else "expense",
+            "amount" to transaction.amount,
+            "category" to transaction.category,
+            "transaction_date" to transaction.date,
+            "payment_method" to transaction.paymentMethod,
+            "description" to transaction.description,
+            "notes" to transaction.notes
+        ))
+        transactions.add(0, transaction)
+    }
 
     fun addTransaction(transaction: ClinicFinancialTransaction) {
         transactions.add(0, transaction)

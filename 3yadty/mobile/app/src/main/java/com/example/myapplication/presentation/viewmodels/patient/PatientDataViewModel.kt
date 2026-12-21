@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import com.example.myapplication.data.repository.PatientRepositories
+import com.example.myapplication.data.repository.SupabasePatientStore
 import com.example.myapplication.domain.repository.*
 
 class PatientDataViewModel(
@@ -27,6 +28,10 @@ class PatientDataViewModel(
         private set
     var error by mutableStateOf<String?>(null)
         private set
+    var reviewError by mutableStateOf<String?>(null)
+        private set
+
+    init { action { SupabasePatientStore.refreshAll() } }
 
     private fun action(block: suspend () -> Unit) {
         if (loading) return
@@ -35,15 +40,31 @@ class PatientDataViewModel(
         viewModelScope.launch {
             try { block() }
             catch (e: CancellationException) { throw e }
-            catch (e: Exception) { error = "تعذر تنفيذ العملية. حاول مرة أخرى." }
+            catch (e: Exception) { error = e.message ?: "تعذر تنفيذ العملية. حاول مرة أخرى." }
             finally { loading = false }
         }
     }
 
+    fun refresh() = action { SupabasePatientStore.refreshAll() }
     fun toggleFavorite(id: Int) = action { favorites.toggle(id) }
     fun removeFavorite(id: Int) = action { favorites.remove(id) }
     fun cancelBooking(reference: String) = action { bookings.cancel(reference) }
-    fun submitReview(reference: String, rating: Int, comment: String) = action {
-        if (!reviews.add(reference, rating, comment)) error = "تعذر حفظ التقييم"
+    fun submitReview(reference: String, rating: Int, comment: String) {
+        if (loading) return
+        loading = true
+        reviewError = null
+        viewModelScope.launch {
+            try {
+                if (!reviews.add(reference, rating, comment)) {
+                    reviewError = "تعذر حفظ التقييم. تحقق من الحجز وصلاحيات الحساب."
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                reviewError = e.message ?: "تعذر حفظ التقييم حالياً. حاول مرة أخرى."
+            } finally {
+                loading = false
+            }
+        }
     }
 }

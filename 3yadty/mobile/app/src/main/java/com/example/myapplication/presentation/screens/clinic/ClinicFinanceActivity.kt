@@ -72,6 +72,19 @@ private fun ClinicFinanceScreen(
     onTransactions: () -> Unit,
     onMore: () -> Unit
 ) {
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        try {
+            ClinicFinanceMockRepository.refreshFromSupabase()
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            loadError = error.message ?: "تعذر تحميل البيانات المالية."
+        } finally {
+            loading = false
+        }
+    }
     var selectedPeriod by remember { mutableStateOf("الشهر") }
     var customStart by remember { mutableStateOf(java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Calendar.getInstance().apply { set(java.util.Calendar.DAY_OF_MONTH, 1) }.time)) }
     var customEnd by remember { mutableStateOf(java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())) }
@@ -81,9 +94,10 @@ private fun ClinicFinanceScreen(
     val monthLabel = java.text.SimpleDateFormat("MMMM yyyy", java.util.Locale("ar", "EG")).format(java.util.Date())
     fun pickDate(initial: String, onSelected: (String) -> Unit) {
         val parts = initial.split("-")
-        val year = parts.getOrNull(0)?.toIntOrNull() ?: 2026
-        val month = (parts.getOrNull(1)?.toIntOrNull() ?: 12) - 1
-        val day = parts.getOrNull(2)?.toIntOrNull() ?: 1
+        val now = java.util.Calendar.getInstance()
+        val year = parts.getOrNull(0)?.toIntOrNull() ?: now.get(java.util.Calendar.YEAR)
+        val month = (parts.getOrNull(1)?.toIntOrNull() ?: (now.get(java.util.Calendar.MONTH) + 1)) - 1
+        val day = parts.getOrNull(2)?.toIntOrNull() ?: now.get(java.util.Calendar.DAY_OF_MONTH)
         DatePickerDialog(context, { _, y, m, d -> onSelected(String.format(java.util.Locale.US, "%04d-%02d-%02d", y, m + 1, d)) }, year, month, day).show()
     }
     val startDate = when (selectedPeriod) {
@@ -125,6 +139,8 @@ private fun ClinicFinanceScreen(
                 Text("الإدارة المالية", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text(monthLabel, color = FinanceGreen, style = MaterialTheme.typography.labelMedium)
             }
+            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            loadError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
             Row(
                 Modifier.fillMaxWidth().background(Color(0xFFF1F5F9), RoundedCornerShape(12.dp)).padding(4.dp),

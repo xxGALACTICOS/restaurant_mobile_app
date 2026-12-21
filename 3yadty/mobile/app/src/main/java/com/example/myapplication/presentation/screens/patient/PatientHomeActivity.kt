@@ -16,7 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -68,6 +68,14 @@ class PatientHomeActivity : ComponentActivity() {
 fun PatientHomeScreen(onOpen: (String) -> Unit, vm: PatientHomeViewModel = viewModel(), dataVm: PatientDataViewModel = androidx.lifecycle.viewmodel.compose.viewModel()) {
     val booking = dataVm.bookingItems.lastOrNull { it.status == "Upcoming" }
     val clinic = dataVm.clinicItems.find { it.id == booking?.clinicId }
+    var queueInfo by remember { mutableStateOf<Map<String, Any?>?>(null) }
+    LaunchedEffect(booking?.reference) {
+        queueInfo = booking?.reference?.let { reference ->
+            runCatching { SupabaseDataRepository.bookingQueueInfo(reference) }.getOrNull()
+        }
+    }
+    val currentQueue = (queueInfo?.get("current") as? Number)?.toInt() ?: 0
+    val waitingMinutes = (queueInfo?.get("waiting_minutes") as? Number)?.toInt() ?: booking?.waitingMinutes ?: -1
     Scaffold(containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             Surface {
@@ -76,7 +84,7 @@ fun PatientHomeScreen(onOpen: (String) -> Unit, vm: PatientHomeViewModel = viewM
                     PatientAvatar(dataVm.name, Modifier)
                     Column(Modifier.weight(1f)) {
                         Text("أهلاً يا " + dataVm.name.substringBefore(" "), style = MaterialTheme.typography.titleLarge)
-                        Text("المعادي، القاهرة (تجريبي)", style = MaterialTheme.typography.bodySmall)
+                        Text("الموقع غير محدد", style = MaterialTheme.typography.bodySmall)
                     }
                     IconButton(onClick = { onOpen("الإشعارات") }) { Icon(Icons.Outlined.Notifications, "الإشعارات") }
                 }
@@ -93,6 +101,9 @@ fun PatientHomeScreen(onOpen: (String) -> Unit, vm: PatientHomeViewModel = viewM
         }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(Dimens.Medium),
             verticalArrangement = Arrangement.spacedBy(Dimens.Large)) {
+            if (vm.loading || dataVm.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            dataVm.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Dimens.Small)) {
                 Box(Modifier.weight(1f)) {
                     AppSearchBar(vm.query, { vm.query = it }, placeholder = "ابحث عن دكتور، عيادة، أو تخصص", onSearch = { onOpen("البحث") })
@@ -106,8 +117,8 @@ fun PatientHomeScreen(onOpen: (String) -> Unit, vm: PatientHomeViewModel = viewM
                 }
                 if (booking != null && clinic != null) {
                     Text(clinic.doctor + " — " + clinic.specialty, style = MaterialTheme.typography.titleMedium)
-                    val current = if (booking.queueNumber > 8) "8" else "لم يبدأ"
-                    Text("الدور الحالي: $current • الانتظار المتوقع: ${booking.waitingMinutes} دقيقة")
+                    val current = if (currentQueue > 0) currentQueue.toString() else "لم يبدأ"
+                    Text("الدور الحالي: " + current + " • الانتظار المتوقع: " + if (waitingMinutes >= 0) waitingMinutes.toString() + " دقيقة" else "غير متاح")
                     AppButton("تتبع الدور المباشر", { onOpen("متابعة الدور") }, Modifier.fillMaxWidth())
                 } else {
                     Text("لا يوجد حجز حالي")
@@ -146,11 +157,11 @@ fun PatientHomeScreen(onOpen: (String) -> Unit, vm: PatientHomeViewModel = viewM
             }
             Column(verticalArrangement = Arrangement.spacedBy(Dimens.Small)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("عيادات قريبة منك", style = MaterialTheme.typography.titleLarge)
+                    Text("العيادات المتاحة", style = MaterialTheme.typography.titleLarge)
                     TextButton(onClick = { onOpen("عرض العيادات") }) { Text("عرض الكل") }
                 }
-                AppBadge("بيانات تجريبية")
-                val nearby = vm.filteredClinics.sortedBy { it.distance }.take(3)
+                
+                val nearby = vm.filteredClinics.sortedBy { if (it.distance.isNaN()) Double.MAX_VALUE else it.distance }.take(3)
                 if (nearby.isEmpty()) Text("لا توجد عيادات مطابقة")
                 nearby.forEach { item -> PatientClinicCard(item) { onOpen(item.name) } }
             }
@@ -168,8 +179,8 @@ private fun PatientClinicCard(clinic: ClinicSummary, onClick: () -> Unit) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Dimens.ExtraSmall)) {
                 Text(clinic.doctor, style = MaterialTheme.typography.titleMedium)
                 AppBadge(if (clinic.openNow) "متاح الآن" else "مغلق", tone = if (clinic.openNow) BadgeTone.Success else BadgeTone.Neutral)
-                Text("${clinic.specialty} • ${clinic.area} (${clinic.distance} كم)", style = MaterialTheme.typography.bodySmall)
-                Text("★ ${clinic.rating}  •  ${clinic.price} ج.م  •  انتظار ${clinic.waitingMinutes} د", style = MaterialTheme.typography.bodySmall)
+                Text(clinic.specialty + " • " + clinic.area + " • " + if (clinic.distance.isNaN()) "المسافة غير متاحة" else clinic.distance.toString() + " كم", style = MaterialTheme.typography.bodySmall)
+                Text("★ " + clinic.rating + "  •  " + clinic.price + " ج.م  •  انتظار " + if (clinic.waitingMinutes >= 0) clinic.waitingMinutes.toString() + " د" else "غير متاح", style = MaterialTheme.typography.bodySmall)
             }
         }
     }

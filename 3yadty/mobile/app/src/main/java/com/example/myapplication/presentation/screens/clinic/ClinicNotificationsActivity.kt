@@ -17,6 +17,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.myapplication.data.repository.SupabaseDataRepository
+import com.example.myapplication.data.remote.SupabaseRuntime
+import kotlinx.coroutines.launch
 import com.example.myapplication.ui.theme.MyApplicationTheme
 
 private val NotificationPrimary = Color(0xFF0D9488)
@@ -25,7 +28,7 @@ private val NotificationMuted = Color(0xFF64748B)
 private val NotificationBorder = Color(0xFFE2E8F0)
 
 private data class ClinicNotification(
-    val id: Int,
+    val id: String,
     val title: String,
     val message: String,
     val time: String,
@@ -35,6 +38,21 @@ private data class ClinicNotification(
     val unread: Boolean = false,
     val highlighted: Boolean = false
 )
+
+private fun relativeNotificationTime(value: String): String {
+    val parser = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.US).apply {
+        isLenient = false
+        timeZone = java.util.TimeZone.getTimeZone("UTC")
+    }
+    val timestamp = runCatching { parser.parse(value.take(19)) }.getOrNull() ?: return value
+    val minutes = ((System.currentTimeMillis() - timestamp.time) / 60_000L).coerceAtLeast(0L)
+    return when {
+        minutes < 1 -> "الآن"
+        minutes < 60 -> "منذ " + minutes + " دقيقة"
+        minutes < 1440 -> "منذ " + (minutes / 60) + " ساعة"
+        else -> "منذ " + (minutes / 1440) + " يوم"
+    }
+}
 
 class ClinicNotificationsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -50,58 +68,36 @@ class ClinicNotificationsActivity : ComponentActivity() {
 
 @Composable
 private fun ClinicNotificationsScreen(onBack: () -> Unit) {
-    val notifications = remember {
-        mutableStateListOf(
-            ClinicNotification(
-                id = 1,
-                title = "حجز جديد #CC-4083",
-                message = "حجز أحمد محمود علي موعداً في الفترة المسائية (دور #13).",
-                time = "منذ دقيقتين",
-                symbol = "▣",
-                iconBackground = Color.White,
-                iconColor = Color(0xFF0F766E),
-                unread = true,
-                highlighted = true
-            ),
-            ClinicNotification(
-                id = 2,
-                title = "تسجيل حضور مريض",
-                message = "وصلت المريضة نورهان السيد (دور #9) وهي في صالة الانتظار.",
-                time = "منذ 10 دقائق",
-                symbol = "✓",
-                iconBackground = Color(0xFFDCFCE7),
-                iconColor = Color(0xFF166534),
-                unread = true,
-                highlighted = true
-            ),
-            ClinicNotification(
-                id = 3,
-                title = "تنبيه المساعد الذكي",
-                message = "ارتفع متوسط الانتظار إلى 25 دقيقة. يُنصح بتأكيد إشعار التحديث للمرضى.",
-                time = "منذ 25 دقيقة",
-                symbol = "✦",
-                iconBackground = Color(0xFFFEF3C7),
-                iconColor = Color(0xFF92400E)
-            ),
-            ClinicNotification(
-                id = 4,
-                title = "إلغاء موعد",
-                message = "ألغى المريض طارق نبيل موعده المقرر الساعة 04:15 م.",
-                time = "اليوم 01:05 م",
-                symbol = "×",
-                iconBackground = Color(0xFFFEE2E2),
-                iconColor = Color(0xFF991B1B)
-            ),
-            ClinicNotification(
-                id = 5,
-                title = "ملخص الإيرادات اليومي",
-                message = "بلغت إيرادات أمس 4,500 ج.م من 15 كشفاً مكتملاً.",
-                time = "أمس 10:30 م",
-                symbol = "ج.م",
-                iconBackground = Color(0xFFCCFBF1),
-                iconColor = Color(0xFF0F766E)
-            )
-        )
+    val notifications = remember { mutableStateListOf<ClinicNotification>() }
+    val scope = rememberCoroutineScope()
+    var loadError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        runCatching {
+            val userId = SupabaseRuntime.store.userId() ?: error("سجّل الدخول أولاً.")
+            val rows = SupabaseDataRepository.notifications(userId)
+            notifications.clear()
+            notifications.addAll(rows.map { row ->
+                val kind = row["kind"]?.toString().orEmpty().lowercase()
+                val palette = when {
+                    kind.contains("cancel") -> Triple("×", Color(0xFFFEE2E2), Color(0xFF991B1B))
+                    kind.contains("confirm") || kind.contains("check") -> Triple("✓", Color(0xFFDCFCE7), Color(0xFF166534))
+                    kind.contains("finance") -> Triple("ج.م", Color(0xFFCCFBF1), Color(0xFF0F766E))
+                    else -> Triple("▣", Color(0xFFE0F2FE), Color(0xFF075985))
+                }
+                val createdAt = row["created_at"]?.toString().orEmpty()
+                ClinicNotification(
+                    id = row["id"]?.toString().orEmpty(),
+                    title = row["title"]?.toString().orEmpty(),
+                    message = row["message"]?.toString().orEmpty(),
+                    time = relativeNotificationTime(createdAt),
+                    symbol = palette.first,
+                    iconBackground = palette.second,
+                    iconColor = palette.third,
+                    unread = row["is_read"] != true,
+                    highlighted = row["is_read"] != true
+                )
+            })
+        }.onFailure { loadError = it.message ?: "تعذر تحميل الإشعارات." }
     }
 
     Scaffold(
@@ -128,8 +124,17 @@ private fun ClinicNotificationsScreen(onBack: () -> Unit) {
                     }
                     TextButton(
                         onClick = {
-                            notifications.indices.forEach { index ->
-                                notifications[index] = notifications[index].copy(unread = false)
+                            scope.launch {
+                                try {
+                                    val userId = SupabaseRuntime.store.userId() ?: error("سجّل الدخول أولاً.")
+                                    SupabaseDataRepository.update("account_notifications",
+                                        mapOf("recipient_id" to "eq." + userId), mapOf("is_read" to true))
+                                    notifications.indices.forEach { index ->
+                                        notifications[index] = notifications[index].copy(unread = false)
+                                    }
+                                } catch (error: Exception) {
+                                    loadError = error.message ?: "تعذر تحديث الإشعارات."
+                                }
                             }
                         },
                         contentPadding = PaddingValues(horizontal = 4.dp)
@@ -146,13 +151,20 @@ private fun ClinicNotificationsScreen(onBack: () -> Unit) {
                 .verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            loadError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (notifications.isEmpty() && loadError == null) Text("لا توجد إشعارات حالياً.")
             notifications.forEach { notification ->
                 NotificationCard(
                     notification = notification,
                     onClick = {
-                        val index = notifications.indexOfFirst { it.id == notification.id }
-                        if (index >= 0) {
-                            notifications[index] = notifications[index].copy(unread = false)
+                        scope.launch {
+                            try {
+                                SupabaseDataRepository.markNotificationRead(notification.id)
+                                val index = notifications.indexOfFirst { it.id == notification.id }
+                                if (index >= 0) notifications[index] = notifications[index].copy(unread = false)
+                            } catch (error: Exception) {
+                                loadError = error.message ?: "تعذر تحديث الإشعار."
+                            }
                         }
                     }
                 )

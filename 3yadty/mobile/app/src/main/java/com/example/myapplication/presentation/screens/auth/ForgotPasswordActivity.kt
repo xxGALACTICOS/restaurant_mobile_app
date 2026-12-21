@@ -5,7 +5,6 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -27,7 +26,7 @@ class ForgotPasswordActivity : ComponentActivity() {
                 ForgotPasswordScreen(
                     onBack = { finish() },
                     onDone = {
-                        Toast.makeText(this, "انتهت التجربة المحلية - لم تتغير كلمة المرور فعلياً", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, "إذا كان البريد مسجلاً، ستصلك رسالة استعادة كلمة المرور.", Toast.LENGTH_LONG).show()
                         finish()
                     }
                 )
@@ -42,45 +41,30 @@ fun ForgotPasswordScreen(
     onDone: () -> Unit,
     vm: ForgotPasswordViewModel = viewModel()
 ) {
-    val goBack = { if (vm.step > 1) vm.back() else onBack() }
-    BackHandler(enabled = vm.step > 1) { vm.back() }
     Surface(color = MaterialTheme.colorScheme.background) {
         Column(
             Modifier.fillMaxSize().safeDrawingPadding().imePadding()
                 .verticalScroll(rememberScrollState()).padding(Dimens.Medium),
             verticalArrangement = Arrangement.spacedBy(Dimens.Medium)
         ) {
-            AppTopBar("استعادة كلمة المرور", onBack = goBack)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                listOf("إرسال الرمز", "رمز التحقق", "كلمة جديدة").forEachIndexed { index, label ->
-                    AppBadge(label, tone = if (vm.step == index + 1) BadgeTone.Primary else BadgeTone.Neutral)
-                }
-            }
+            AppTopBar("استعادة كلمة المرور", onBack = onBack)
             AppCard(Modifier.fillMaxWidth()) {
-                when (vm.step) {
-                    1 -> {
-                        Text("نسيت كلمة المرور؟", style = MaterialTheme.typography.headlineMedium)
-                        Text("أدخل بريدك الإلكتروني أو رقم هاتفك المسجل.")
-                        AppTextField(vm.identifier, { vm.identifier = it }, "البريد الإلكتروني أو رقم الهاتف", placeholder = "ahmed@example.com أو 01012345678")
-                    }
-                    2 -> {
-                        Text("أدخل رمز التحقق", style = MaterialTheme.typography.headlineMedium)
-                        Text("وضع تجريبي: لم يتم إرسال رمز فعلي. أدخل 6 أرقام لتجربة الواجهة.")
-                        AppTextField(vm.code, { vm.code = it.filter { c -> c in '0'..'9' }.take(6) }, "رمز التحقق", keyboardType = KeyboardType.Number)
-                    }
-                    3 -> {
-                        Text("تعيين كلمة مرور جديدة", style = MaterialTheme.typography.headlineMedium)
-                        Text("اختر كلمة مرور لا تقل عن 8 أحرف.")
-                        AppTextField(vm.password, { vm.password = it }, "كلمة المرور الجديدة", isPassword = true)
-                        AppTextField(vm.confirmPassword, { vm.confirmPassword = it }, "تأكيد كلمة المرور", isPassword = true)
-                    }
+                if (vm.sent) {
+                    Text("تم إرسال طلب الاستعادة", style = MaterialTheme.typography.headlineMedium)
+                    Text("افتح بريدك الإلكتروني واتبع رابط إعادة تعيين كلمة المرور. إذا لم تجد الرسالة، راجع مجلد الرسائل غير المرغوب فيها.")
+                    AppButton("العودة لتسجيل الدخول", onDone, Modifier.fillMaxWidth())
+                } else {
+                    Text("نسيت كلمة المرور؟", style = MaterialTheme.typography.headlineMedium)
+                    Text("أدخل البريد الإلكتروني المرتبط بحسابك لإرسال رابط استعادة كلمة المرور.")
+                    AppTextField(
+                        vm.email, { vm.email = it },
+                        "البريد الإلكتروني", placeholder = "ahmed@example.com",
+                        keyboardType = KeyboardType.Email
+                    )
+                    vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    AppButton("إرسال رابط الاستعادة", { vm.send() }, Modifier.fillMaxWidth(), enabled = !vm.loading)
                 }
-                vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                AppButton(
-                    when (vm.step) { 1 -> "إرسال رمز التحقق"; 2 -> "تأكيد الرمز"; else -> "حفظ كلمة المرور" },
-                    { if (vm.next()) onDone() },
-                    Modifier.fillMaxWidth()
-                )
             }
         }
     }

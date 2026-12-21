@@ -51,8 +51,8 @@ fun BookingConfirmationScreen(booking: PatientBooking, clinic: ClinicSummary, on
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(Dimens.Small)) {
                     Icon(Icons.Outlined.CheckCircle, "تم الحجز", modifier = Modifier.size(56.dp), tint = Success)
-                    Text("تم الحجز التجريبي بنجاح", style = MaterialTheme.typography.headlineMedium)
-                    Text("لم يتم إرسال الحجز إلى العيادة")
+                    Text("تم الحجز بنجاح", style = MaterialTheme.typography.headlineMedium)
+                    Text("تم تسجيل الحجز لدى العيادة")
                 }
                 HorizontalDivider()
                 BookingRow("العيادة", clinic.doctor)
@@ -61,7 +61,7 @@ fun BookingConfirmationScreen(booking: PatientBooking, clinic: ClinicSummary, on
                 BookingRow("الفترة", booking.period)
                 HorizontalDivider()
                 BookingRow("رقم دورك", booking.queueNumber.toString())
-                BookingRow("الانتظار المتوقع", "${booking.waitingMinutes} دقيقة")
+                BookingRow("الانتظار المتوقع", if (booking.waitingMinutes >= 0) booking.waitingMinutes.toString() + " دقيقة" else "غير متاح حالياً")
             }
             AppButton("تتبع دوري", onTrack, Modifier.fillMaxWidth())
             AppButton("العودة للرئيسية", onHome, Modifier.fillMaxWidth(), outlined = true)

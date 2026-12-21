@@ -48,7 +48,7 @@ fun ReviewScreen(booking: PatientBooking, onBack: () -> Unit, dataVm: PatientDat
                     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Dimens.Medium)) {
                         Icon(Icons.Outlined.CheckCircle, null, Modifier.size(64.dp), tint = Success)
                         Text("شكراً لتقييمك!", style = MaterialTheme.typography.headlineMedium)
-                        Text("تم حفظ تقييمك محلياً. لم يتم نشره على الخادم.")
+                        Text("تم تحميل هذا التقييم من قاعدة بيانات العيادة.")
                         AppButton("العودة لحجوزاتي", onBack, Modifier.fillMaxWidth())
                     }
                 } else {
@@ -75,7 +75,7 @@ fun ReviewScreen(booking: PatientBooking, onBack: () -> Unit, dataVm: PatientDat
                     Text("رأيك في الطبيب والانتظار")
                     OutlinedTextField(comment, { if (it.length <= 500) comment = it }, Modifier.fillMaxWidth(), minLines = 4,
                         placeholder = { Text("شاركنا تجربتك لمساعدة المرضى الآخرين...") }, supportingText = { Text("${comment.length}/500") })
-                    dataVm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    dataVm.reviewError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     AppButton("إرسال التقييم", { dataVm.submitReview(booking.reference, rating, comment) }, Modifier.fillMaxWidth(), enabled = rating > 0 && !dataVm.loading)
                 }
             }

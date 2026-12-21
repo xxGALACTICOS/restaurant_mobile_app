@@ -1,12 +1,17 @@
 package com.example.myapplication.data.repository
 
 import android.content.Context
+import androidx.compose.runtime.mutableStateOf
 
 object ClinicStatusMockRepository {
-    fun isOpen(context: Context): Boolean {
-        val settings = context.getSharedPreferences("clinic_settings_mock", Context.MODE_PRIVATE)
-        val workingHours = context.getSharedPreferences("clinic_working_hours_mock", Context.MODE_PRIVATE)
-        return settings.getBoolean("is_open", true) &&
-            !workingHours.getBoolean("temporary_closure", false)
+    private val clinicOpen = mutableStateOf(true)
+
+    suspend fun refreshFromSupabase() {
+        val clinicId = SupabaseDataRepository.currentClinicId()
+        val settings = SupabaseDataRepository.clinicSettings(clinicId)
+        clinicOpen.value = (settings?.get("is_open") as? Boolean ?: true) &&
+            !(settings?.get("temporary_closure") as? Boolean ?: false)
     }
+
+    fun isOpen(context: Context): Boolean = clinicOpen.value
 }

@@ -42,6 +42,19 @@ class FinancialTransactionsActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun FinancialTransactionsScreen(onBack: () -> Unit) {
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        try {
+            ClinicFinanceMockRepository.refreshFromSupabase()
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            loadError = error.message ?: "تعذر تحميل المعاملات المالية."
+        } finally {
+            loading = false
+        }
+    }
     var selectedFilter by remember { mutableStateOf("الكل") }
     var searchQuery by remember { mutableStateOf("") }
     val allTransactions = ClinicFinanceMockRepository.transactions
@@ -70,8 +83,9 @@ private fun FinancialTransactionsScreen(onBack: () -> Unit) {
                     TextButton(onClick = onBack) { Text("رجوع", color = TransactionsGreen) }
                 },
                 actions = {
-                    Text("ديسمبر 2026", modifier = Modifier.padding(end = 16.dp),
-                        color = TransactionsGreen, style = MaterialTheme.typography.labelMedium)
+                    Text(java.text.SimpleDateFormat("MMMM yyyy", java.util.Locale("ar", "EG")).format(java.util.Date()),
+                        modifier = Modifier.padding(end = 16.dp), color = TransactionsGreen,
+                        style = MaterialTheme.typography.labelMedium)
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = TransactionsBg)
             )
@@ -81,6 +95,8 @@ private fun FinancialTransactionsScreen(onBack: () -> Unit) {
             Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            loadError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },

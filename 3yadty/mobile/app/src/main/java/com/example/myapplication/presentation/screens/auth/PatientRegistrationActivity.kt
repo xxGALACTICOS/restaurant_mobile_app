@@ -11,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
@@ -28,7 +29,11 @@ class PatientRegistrationActivity : ComponentActivity() {
                 PatientRegistrationScreen(
                     onBack = { finish() },
                     onLogin = { startActivity(Intent(this, LoginActivity::class.java)); finish() },
-                    onValid = { Toast.makeText(this, "البيانات صحيحة مبدئياً - لم يتم الربط بالخادم بعد", Toast.LENGTH_LONG).show() }
+                    onValid = { message ->
+                        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                        startActivity(Intent(this, LoginActivity::class.java))
+                        finish()
+                    }
                 )
             }
         }
@@ -39,9 +44,10 @@ class PatientRegistrationActivity : ComponentActivity() {
 fun PatientRegistrationScreen(
     onBack: () -> Unit,
     onLogin: () -> Unit,
-    onValid: () -> Unit,
+    onValid: (String) -> Unit,
     vm: PatientRegistrationViewModel = viewModel()
 ) {
+    LaunchedEffect(vm.successMessage) { vm.successMessage?.let(onValid) }
     Surface(color = MaterialTheme.colorScheme.background) {
         Column(
             Modifier.fillMaxSize().safeDrawingPadding().imePadding()
@@ -61,10 +67,12 @@ fun PatientRegistrationScreen(
                     Text("أوافق على الشروط والأحكام وسياسة الخصوصية", style = MaterialTheme.typography.bodySmall)
                 }
                 vm.errors["terms"]?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                AppButton("إنشاء حساب", { if (vm.validate()) onValid() }, Modifier.fillMaxWidth())
+                vm.errorMessage?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                AppButton("إنشاء حساب", { vm.register() }, Modifier.fillMaxWidth(), enabled = !vm.loading)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                Text("لديك حساب بالفعل؟")
+                Text("لديك حساب بالفعل?")
                 TextButton(onClick = onLogin) { Text("تسجيل الدخول") }
             }
         }

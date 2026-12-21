@@ -7,6 +7,10 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
+import com.example.myapplication.data.repository.SupabaseDataRepository
+import com.example.myapplication.data.repository.AppointmentStatus
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -45,24 +49,36 @@ class AppointmentDetailsActivity : ComponentActivity() {
                         appointment = appointment,
                         onBack = { finish() },
                         onCall = {
-                            startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${appointment.phone}")))
+                            if (appointment.phone.matches(Regex("01[0125][0-9]{8}"))) {
+                                startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + appointment.phone)))
+                            } else {
+                                Toast.makeText(this, "رقم هاتف المريض غير مسجل.", Toast.LENGTH_SHORT).show()
+                            }
                         },
                         onReminder = {
-                            Toast.makeText(this, "تم تجهيز تذكير للمريض (عرض تجريبي)", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this, "خدمة التذكيرات غير مهيأة حالياً.", Toast.LENGTH_SHORT).show()
                         },
                         onCheckIn = {
-                            ClinicAppointmentsMockRepository.updateStatus(
-                                appointment.appointmentId,
-                                com.example.myapplication.data.repository.AppointmentStatus.CHECKED_IN
-                            )
-                            refresh++
+                            lifecycleScope.launch {
+                                try {
+                                    SupabaseDataRepository.changeBookingStatus(appointment.reference, "checked_in")
+                                    ClinicAppointmentsMockRepository.refreshFromSupabase()
+                                    refresh++
+                                } catch (error: Exception) {
+                                    Toast.makeText(this@AppointmentDetailsActivity, error.message ?: "Unable to check in appointment.", Toast.LENGTH_LONG).show()
+                                }
+                            }
                         },
                         onCancel = {
-                            ClinicAppointmentsMockRepository.updateStatus(
-                                appointment.appointmentId,
-                                com.example.myapplication.data.repository.AppointmentStatus.CANCELLED
-                            )
-                            refresh++
+                            lifecycleScope.launch {
+                                try {
+                                    SupabaseDataRepository.changeBookingStatus(appointment.reference, "cancelled")
+                                    ClinicAppointmentsMockRepository.refreshFromSupabase()
+                                    refresh++
+                                } catch (error: Exception) {
+                                    Toast.makeText(this@AppointmentDetailsActivity, error.message ?: "Unable to cancel appointment.", Toast.LENGTH_LONG).show()
+                                }
+                            }
                         },
                         refreshKey = refresh,
                         onEdit = {
@@ -152,10 +168,10 @@ private fun AppointmentDetailsScreen(
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
                     DetailRow("موعد الزيارة", listOf(current.appointmentDate, current.time).filter { it.isNotBlank() }.joinToString(" • ").ifBlank { current.time })
-                    DetailRow("نوع الحجز", if (current.source == "حجز مباشر") "حجز مباشر" else "حجز عبر تطبيق ClinicCare")
+                    DetailRow("نوع الحجز", if (current.source.equals("manual", true)) "حجز يدوي من العيادة" else "حجز عبر تطبيق المريض")
                     DetailRow("رقم الدور", "#${current.queueNumber}")
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    DetailRow("سعر الكشف", if (current.price.isBlank()) "300 ج.م" else "${current.price} ج.م")
+                    DetailRow("سعر الكشف", if (current.price.isBlank()) "غير محدد" else "${current.price} ج.م")
                     DetailRow("حالة الموعد", current.status)
                     if (current.notes.isNotBlank()) DetailRow("ملاحظات", current.notes)
                 }
@@ -191,7 +207,7 @@ private fun AppointmentDetailsScreen(
                 Button(
                     onClick = onCheckIn,
                     modifier = Modifier.weight(1f),
-                    enabled = current.status != "تم تسجيل الحضور" && current.status != "مكتمل" && current.status != "ملغي",
+                    enabled = current.status == AppointmentStatus.PENDING.label || current.status == AppointmentStatus.CONFIRMED.label,
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),
                     shape = RoundedCornerShape(12.dp)
                 ) { Text("تسجيل حضور") }
@@ -203,7 +219,7 @@ private fun AppointmentDetailsScreen(
                 OutlinedButton(
                     onClick = { showCancelDialog = true },
                     modifier = Modifier.weight(1f),
-                    enabled = current.status != "ملغي",
+                    enabled = current.status == AppointmentStatus.PENDING.label || current.status == AppointmentStatus.CONFIRMED.label || current.status == AppointmentStatus.CHECKED_IN.label,
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     shape = RoundedCornerShape(12.dp)
                 ) { Text("إلغاء الحجز") }

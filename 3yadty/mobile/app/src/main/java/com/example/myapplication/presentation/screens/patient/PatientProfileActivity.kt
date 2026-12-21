@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import com.example.myapplication.presentation.viewmodels.patient.PatientDataViewModel
 import com.example.myapplication.data.repository.PatientRepositories
+import com.example.myapplication.data.remote.SupabaseRuntime
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import android.widget.Toast
@@ -45,8 +46,9 @@ class PatientProfileActivity : ComponentActivity() {
                         val intent = Intent(this, target)
                         if (label == "الرئيسية") intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                         startActivity(intent)
-                    } else Toast.makeText(this, "سيتم تنفيذ: " + label, Toast.LENGTH_SHORT).show()
+                    } else Toast.makeText(this, "الخاصية غير متاحة حالياً في قاعدة البيانات الحالية.", Toast.LENGTH_SHORT).show()
                 }, onLogout = {
+                    SupabaseRuntime.store.clear()
                     startActivity(Intent(this, LoginActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
                 })
             }
@@ -68,7 +70,7 @@ fun PatientProfileScreen(onBack: () -> Unit, onOpen: (String) -> Unit, onLogout:
         }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(Dimens.Medium),
             verticalArrangement = Arrangement.spacedBy(Dimens.Medium)) {
-            AppBadge("حساب تجريبي")
+            AppBadge("حساب المريض")
             AppCard(Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Dimens.Medium)) {
                     PatientAvatar(dataVm.name)

@@ -1,13 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
-
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-
     <application
+        android:name=".ClinicCareApplication"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
@@ -16,33 +15,20 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.MyApplication">
-
-        <activity
-            android:name="io.flutter.embedding.android.FlutterActivity"
-            android:theme="@style/Theme.MyApplication"
+        <activity android:name=".presentation.screens.clinic.ClinicAnalyticsFlutterActivity" android:theme="@style/Theme.MyApplication" android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode" android:hardwareAccelerated="true" android:windowSoftInputMode="adjustResize" />
+        <activity android:name="io.flutter.embedding.android.FlutterActivity" android:theme="@style/Theme.MyApplication"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
-            android:hardwareAccelerated="true"
-            android:windowSoftInputMode="adjustResize" />
-
-        <activity
-            android:name=".MainActivity"
-            android:exported="true"
-            android:label="@string/app_name"
-            android:theme="@style/Theme.MyApplication"
-            android:windowSoftInputMode="adjustResize">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
+            android:hardwareAccelerated="true" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".MainActivity" android:exported="true" android:label="@string/app_name"
+            android:theme="@style/Theme.MyApplication" android:windowSoftInputMode="adjustResize">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
         </activity>
-
         <activity android:name=".presentation.screens.auth.WelcomeActivity" android:exported="false" />
         <activity android:name=".presentation.screens.auth.AccountTypeActivity" android:exported="false" />
         <activity android:name=".presentation.screens.auth.LoginActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".presentation.screens.auth.PatientRegistrationActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".presentation.screens.auth.ClinicRegistrationActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".presentation.screens.auth.ForgotPasswordActivity" android:exported="false" />
-
         <activity android:name=".presentation.screens.patient.PatientHomeActivity" android:exported="false" />
         <activity android:name=".presentation.screens.patient.ClinicSearchActivity" android:exported="false" />
         <activity android:name=".presentation.screens.patient.ClinicDetailsActivity" android:exported="false" />
@@ -54,7 +40,6 @@
         <activity android:name=".presentation.screens.patient.EditPatientProfileActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".presentation.screens.patient.FavoritesActivity" android:exported="false" />
         <activity android:name=".presentation.screens.patient.ReviewActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
-
         <activity android:name=".presentation.screens.clinic.ClinicDashboardActivity" android:exported="false" />
         <activity android:name=".presentation.screens.clinic.AppointmentManagementActivity" android:exported="false" />
         <activity android:name=".presentation.screens.patient.NotificationsActivity" android:exported="false" />

@@ -12,12 +12,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.myapplication.data.repository.ClinicAppointment
 import com.example.myapplication.data.repository.ClinicAppointmentsMockRepository
+import com.example.myapplication.data.repository.SupabaseDataRepository
 import com.example.myapplication.presentation.components.AppBadge
 import com.example.myapplication.presentation.components.BadgeTone
 import com.example.myapplication.ui.theme.MyApplicationTheme
@@ -68,6 +70,8 @@ private fun AppointmentManagementScreen(
 
     val appointments = ClinicAppointmentsMockRepository.appointments
     val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { runCatching { ClinicAppointmentsMockRepository.refreshFromSupabase() }.onFailure { Toast.makeText(context, it.message ?: "تعذر تحميل الحجوزات", Toast.LENGTH_LONG).show() } }
 
     val filteredAppointments = appointments.filter { appointment ->
         val matchesTab = appointment.category == tabs[selectedTab]
@@ -148,7 +152,7 @@ private fun AppointmentManagementScreen(
                 ) {
                     Text("إدارة الحجوزات", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        "اليوم 16 ديسمبر",
+                        "اليوم " + java.text.SimpleDateFormat("dd MMMM", java.util.Locale.forLanguageTag("ar-EG")).format(java.util.Date()),
                         color = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.labelMedium
                     )
@@ -213,10 +217,14 @@ private fun AppointmentManagementScreen(
                         AppointmentCard(
                             appointment = appointment,
                             onCheckIn = {
-                                ClinicAppointmentsMockRepository.updateStatus(
-                                    appointment.appointmentId,
-                                    com.example.myapplication.data.repository.AppointmentStatus.CHECKED_IN
-                                )
+                                scope.launch {
+                                    try {
+                                        SupabaseDataRepository.changeBookingStatus(appointment.reference, "checked_in")
+                                        ClinicAppointmentsMockRepository.refreshFromSupabase()
+                                    } catch (error: Exception) {
+                                        Toast.makeText(context, error.message ?: "Unable to check in appointment.", Toast.LENGTH_LONG).show()
+                                    }
+                                }
                             },
                             onDetails = {
                                 val intent = Intent(context, AppointmentDetailsActivity::class.java)
@@ -287,14 +295,19 @@ private fun AppointmentManagementScreen(
         AlertDialog(
             onDismissRequest = { appointmentToCancel = null },
             title = { Text("إلغاء الحجز") },
-            text = { Text("هل تريد إلغاء حجز ${appointment.patientName}؟") },
+            text = { Text("هل تريد إلغاء هذا الحجز؟") },
             confirmButton = {
                 TextButton(onClick = {
-                    ClinicAppointmentsMockRepository.updateStatus(
-                        appointment.appointmentId,
-                        com.example.myapplication.data.repository.AppointmentStatus.CANCELLED
-                    )
-                    appointmentToCancel = null
+                    scope.launch {
+                        try {
+                            SupabaseDataRepository.changeBookingStatus(appointment.reference, "cancelled")
+                            ClinicAppointmentsMockRepository.refreshFromSupabase()
+                        } catch (error: Exception) {
+                            Toast.makeText(context, error.message ?: "Unable to cancel appointment.", Toast.LENGTH_LONG).show()
+                        } finally {
+                            appointmentToCancel = null
+                        }
+                    }
                 }) { Text("تأكيد الإلغاء", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {

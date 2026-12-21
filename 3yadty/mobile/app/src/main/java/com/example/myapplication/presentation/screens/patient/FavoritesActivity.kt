@@ -41,12 +41,20 @@ fun FavoritesScreen(onBack: () -> Unit, onSearch: () -> Unit, onDetails: (Int) -
     Scaffold(topBar = { Column(Modifier.statusBarsPadding()) { AppTopBar("العيادات المفضلة", onBack = onBack) } }) { padding ->
         if (clinics.isEmpty()) {
             Column(Modifier.fillMaxSize().padding(padding).padding(Dimens.Large), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(Icons.Outlined.FavoriteBorder, null, Modifier.size(64.dp), tint = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.height(Dimens.Medium))
-                Text("لا توجد عيادات مفضلة", style = MaterialTheme.typography.titleLarge)
-                Text("احفظ العيادات التي تتابعها للوصول السريع إليها ومتابعة دورها.")
-                Spacer(Modifier.height(Dimens.Medium))
-                AppButton("استكشاف العيادات", onSearch)
+                if (dataVm.loading) {
+                    CircularProgressIndicator()
+                } else if (dataVm.error != null) {
+                    Text(dataVm.error!!, color = MaterialTheme.colorScheme.error)
+                    Spacer(Modifier.height(Dimens.Medium))
+                    AppButton("إعادة المحاولة", { dataVm.refresh() })
+                } else {
+                    Icon(Icons.Outlined.FavoriteBorder, null, Modifier.size(64.dp), tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(Dimens.Medium))
+                    Text("لا توجد عيادات مفضلة", style = MaterialTheme.typography.titleLarge)
+                    Text("احفظ العيادات التي تتابعها للوصول السريع إليها ومتابعة دورها.")
+                    Spacer(Modifier.height(Dimens.Medium))
+                    AppButton("استكشاف العيادات", onSearch)
+                }
             }
         } else LazyColumn(Modifier.fillMaxSize().padding(padding).padding(Dimens.Medium), verticalArrangement = Arrangement.spacedBy(Dimens.Small)) {
             items(clinics, key = { it.id }) { clinic ->
@@ -58,14 +66,14 @@ fun FavoritesScreen(onBack: () -> Unit, onSearch: () -> Unit, onDetails: (Int) -
                             Text("${clinic.specialty} • ${clinic.area}", style = MaterialTheme.typography.bodySmall)
                             Text("★ ${clinic.rating}    ${clinic.price} ج.م")
                         }
-                        IconButton(onClick = { dataVm.removeFavorite(clinic.id) }) {
+                        IconButton(onClick = { dataVm.removeFavorite(clinic.id) }, enabled = !dataVm.loading) {
                             Icon(Icons.Filled.Favorite, "إزالة من المفضلة", tint = MaterialTheme.colorScheme.error)
                         }
                     }
                     Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.medium) {
                         Row(Modifier.fillMaxWidth().padding(Dimens.Small), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("المنتظرين: ${clinic.waitingPatients}", style = MaterialTheme.typography.bodySmall)
-                            Text("الانتظار المتوقع: ${clinic.waitingMinutes} د", style = MaterialTheme.typography.bodySmall)
+                            Text("المنتظرين: " + if (clinic.waitingPatients >= 0) clinic.waitingPatients.toString() else "غير متاح", style = MaterialTheme.typography.bodySmall)
+                            Text("الانتظار المتوقع: " + if (clinic.waitingMinutes >= 0) clinic.waitingMinutes.toString() + " د" else "غير متاح", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                     AppButton("عرض العيادة", { onDetails(clinic.id) }, Modifier.fillMaxWidth())

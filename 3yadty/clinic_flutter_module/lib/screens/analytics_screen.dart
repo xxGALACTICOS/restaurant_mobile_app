@@ -1,13 +1,101 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../theme/clinic_theme.dart';
 import '../navigation/clinic_navigation.dart';
 
-class AnalyticsScreen extends StatelessWidget {
+class AnalyticsScreen extends StatefulWidget {
   const AnalyticsScreen({super.key});
 
   @override
+  State<AnalyticsScreen> createState() => _AnalyticsScreenState();
+}
+
+class _AnalyticsScreenState extends State<AnalyticsScreen> {
+  static const MethodChannel _channel = MethodChannel(
+    '3yadty/clinic_analytics',
+  );
+  Map<String, dynamic>? _analytics;
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadAnalytics();
+  }
+
+  Future<void> _loadAnalytics() async {
+    try {
+      final result = await _channel.invokeMapMethod<String, dynamic>(
+        'loadAnalytics',
+      );
+      if (!mounted) return;
+      setState(() {
+        _analytics = result;
+        _loading = false;
+        _error = null;
+      });
+    } on PlatformException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = error.message ?? 'تعذر تحميل التحليلات من قاعدة البيانات.';
+      });
+    } on MissingPluginException {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = 'خدمة التحليلات غير متاحة في هذا الإصدار.';
+      });
+    }
+  }
+
+  String _count(String key) {
+    final value = _analytics?[key];
+    return value is num ? value.toInt().toString() : '—';
+  }
+
+  String _money(dynamic value) {
+    if (value is! num) return '—';
+    final rounded = value.round().toString();
+    final grouped = rounded.replaceAllMapped(
+      RegExp(r'\B(?=(\d{3})+(?!\d))'),
+      (match) => ',',
+    );
+    return grouped + ' ج.م';
+  }
+
+  String _percent(dynamic value) {
+    if (value is! num) return 'لا توجد مقارنة سابقة';
+    final sign = value > 0 ? '+' : '';
+    return sign + value.toStringAsFixed(0) + '% عن الفترة السابقة';
+  }
+
+  String _minutes(dynamic value) {
+    if (value is! num) return '—';
+    return value.toStringAsFixed(0) + ' د';
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final data = _analytics ?? const <String, dynamic>{};
+    final total = _count('totalAppointments');
+    final completed = _count('completedAppointments');
+    final cancelRate = data['cancellationRate'];
+    final cancelNote = cancelRate is num
+        ? 'نسبة الإلغاء: ' + cancelRate.toStringAsFixed(1) + '%'
+        : 'لا توجد بيانات كافية';
+    final averageWait = _minutes(data['averageWaitingMinutes']);
+    final averageVisit = data['averageVisitMinutes'] is num
+        ? 'مدة الكشف: ' + _minutes(data['averageVisitMinutes'])
+        : 'مدة الكشف الفعلية غير مسجلة';
+    final hourly =
+        (data['hourlyBookings'] as List<dynamic>?)
+            ?.map((value) => value is num ? value.toInt() : 0)
+            .toList() ??
+        const <int>[];
+
     return Scaffold(
       appBar: AppBar(
         leading: IconButton(
@@ -46,43 +134,47 @@ class AnalyticsScreen extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Row(
+            Row(
               children: [
                 Expanded(
                   child: _MetricCard(
                     title: 'إجمالي المواعيد',
-                    value: '342',
-                    note: '+12% عن الشهر السابق',
+                    value: _loading ? '—' : total,
+                    note: _loading
+                        ? 'جارٍ تحميل البيانات'
+                        : _percent(data['appointmentGrowthPercent']),
                     noteColor: ClinicTheme.success,
                   ),
                 ),
-                SizedBox(width: 8),
+                const SizedBox(width: 8),
                 Expanded(
                   child: _MetricCard(
                     title: 'الكشوفات المكتملة',
-                    value: '310',
-                    note: 'نسبة الإلغاء: 6%',
+                    value: _loading ? '—' : completed,
+                    note: _loading ? 'جارٍ تحميل البيانات' : cancelNote,
                     valueColor: ClinicTheme.onPrimaryContainer,
                   ),
                 ),
               ],
             ),
             const SizedBox(height: 8),
-            const Row(
+            Row(
               children: [
                 Expanded(
                   child: _MetricCard(
                     title: 'متوسط الانتظار',
-                    value: '21 د',
-                    note: 'مدة الكشف: 14 د',
+                    value: _loading ? '—' : averageWait,
+                    note: _loading ? 'جارٍ تحميل البيانات' : averageVisit,
                   ),
                 ),
-                SizedBox(width: 8),
+                const SizedBox(width: 8),
                 Expanded(
                   child: _MetricCard(
                     title: 'صافي الربح',
-                    value: '31,300 ج.م',
-                    note: 'نمو الإيرادات: +18%',
+                    value: _loading ? '—' : _money(data['netProfit']),
+                    note: _loading
+                        ? 'جارٍ تحميل البيانات'
+                        : _percent(data['netProfitGrowthPercent']),
                     valueColor: ClinicTheme.success,
                     noteColor: ClinicTheme.success,
                   ),
@@ -90,9 +182,26 @@ class AnalyticsScreen extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 16),
-            const _PeakHoursCard(),
+            _PeakHoursCard(
+              counts: hourly,
+              peakLabel: data['peakHoursLabel']?.toString() ?? 'لا توجد بيانات',
+            ),
             const SizedBox(height: 16),
-            const _AiInsightCard(),
+            _AiInsightCard(
+              message: _loading
+                  ? 'جارٍ تحليل بيانات المواعيد والمعاملات...'
+                  : _error ??
+                        data['operationalInsight']?.toString() ??
+                        'لا توجد بيانات كافية لاستخلاص مؤشرات تشغيلية.',
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _error!,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: ClinicTheme.muted, fontSize: 11),
+              ),
+            ],
             const SizedBox(height: 16),
           ],
         ),
@@ -164,13 +273,24 @@ class _MetricCard extends StatelessWidget {
 }
 
 class _PeakHoursCard extends StatelessWidget {
-  const _PeakHoursCard();
+  const _PeakHoursCard({required this.counts, required this.peakLabel});
 
-  static const List<double> _levels = [0.35, 0.60, 0.95, 1.0, 0.75, 0.45];
+  final List<int> counts;
+  final String peakLabel;
+
   static const List<String> _hours = ['2م', '3م', '4م', '5م', '6م', '7م'];
 
   @override
   Widget build(BuildContext context) {
+    final values = List<int>.generate(
+      6,
+      (index) => index < counts.length ? counts[index] : 0,
+    );
+    final maximum = values.fold<int>(
+      0,
+      (previous, value) => value > previous ? value : previous,
+    );
+
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -206,9 +326,9 @@ class _PeakHoursCard extends StatelessWidget {
                   color: ClinicTheme.primaryContainer,
                   borderRadius: BorderRadius.circular(8),
                 ),
-                child: const Text(
-                  '04:00 م – 07:00 م',
-                  style: TextStyle(
+                child: Text(
+                  peakLabel,
+                  style: const TextStyle(
                     color: ClinicTheme.onPrimaryContainer,
                     fontSize: 11,
                   ),
@@ -221,8 +341,11 @@ class _PeakHoursCard extends StatelessWidget {
             height: 112,
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.end,
-              children: List.generate(_levels.length, (index) {
-                final isPeak = index == 2 || index == 3;
+              children: List.generate(values.length, (index) {
+                final isPeak = maximum > 0 && values[index] == maximum;
+                final level = maximum == 0
+                    ? 0.04
+                    : (values[index] / maximum).clamp(0.04, 1.0);
                 return Expanded(
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.end,
@@ -231,7 +354,7 @@ class _PeakHoursCard extends StatelessWidget {
                         child: Align(
                           alignment: Alignment.bottomCenter,
                           child: FractionallySizedBox(
-                            heightFactor: _levels[index],
+                            heightFactor: level,
                             child: Container(
                               width: 25,
                               decoration: BoxDecoration(
@@ -269,7 +392,9 @@ class _PeakHoursCard extends StatelessWidget {
 }
 
 class _AiInsightCard extends StatelessWidget {
-  const _AiInsightCard();
+  const _AiInsightCard({required this.message});
+
+  final String message;
 
   @override
   Widget build(BuildContext context) {
@@ -280,10 +405,10 @@ class _AiInsightCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: ClinicTheme.primary),
       ),
-      child: const Column(
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
+          const Row(
             children: [
               Icon(
                 Icons.auto_awesome,
@@ -303,10 +428,10 @@ class _AiInsightCard extends StatelessWidget {
               ),
             ],
           ),
-          SizedBox(height: 8),
+          const SizedBox(height: 8),
           Text(
-            'يزداد وقت الانتظار بنسبة 35% يوم الثلاثاء بين 4 و6 مساءً. تقليل الفاصل بين المواعيد إلى 12 دقيقة قد يقلص الانتظار بـ 10 دقائق.',
-            style: TextStyle(
+            message,
+            style: const TextStyle(
               color: ClinicTheme.onPrimaryContainer,
               fontSize: 13,
               height: 1.6,

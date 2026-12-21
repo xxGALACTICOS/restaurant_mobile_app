@@ -53,7 +53,7 @@ fun BookAppointmentScreen(clinic: ClinicSummary, onBack: () -> Unit, onConfirmed
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).imePadding().verticalScroll(rememberScrollState()).padding(Dimens.Medium),
             verticalArrangement = Arrangement.spacedBy(Dimens.Medium)) {
-            AppBadge("حجز تجريبي")
+            
             if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
             AppCard(Modifier.fillMaxWidth()) {
                 Text(clinic.doctor, style = MaterialTheme.typography.titleLarge)
@@ -76,8 +76,10 @@ fun BookAppointmentScreen(clinic: ClinicSummary, onBack: () -> Unit, onConfirmed
                 }
             }
             AppCard(Modifier.fillMaxWidth()) {
-                Text("دورك المتوقع: ${vm.expectedQueue(clinic)}")
-                Text("الانتظار: ${vm.expectedWait(clinic)} دقيقة")
+                val expectedQueue = vm.expectedQueue(clinic)
+                val expectedWait = vm.expectedWait(clinic)
+                Text("دورك المتوقع: " + if (expectedQueue > 0) expectedQueue.toString() else "سيتم تحديده بعد تأكيد الحجز")
+                Text("الانتظار: " + if (expectedWait >= 0) expectedWait.toString() + " دقيقة" else "غير متاح قبل تأكيد الحجز")
                 Text("الكشف: ${clinic.price} ج.م")
                 AppBadge("قد يتغير وقت الكشف حسب حركة الدور", tone = BadgeTone.Warning)
             }

@@ -86,7 +86,7 @@ fun PatientClinicMap(clinics: List<ClinicSummary>, onDetails: (ClinicSummary) ->
         else {
             AppCard(Modifier.fillMaxWidth(), selected = true) {
                 Text(selected.doctor, style = MaterialTheme.typography.titleMedium)
-                Text("${selected.specialty} • ${selected.price} ج.م • انتظار ${selected.waitingMinutes} د", style = MaterialTheme.typography.bodySmall)
+                Text(selected.specialty + " • " + selected.price + " ج.م • انتظار " + if (selected.waitingMinutes >= 0) selected.waitingMinutes.toString() + " د" else "غير متاح", style = MaterialTheme.typography.bodySmall)
                 AppButton("عرض التفاصيل", { onDetails(selected) }, Modifier.fillMaxWidth())
             }
         }

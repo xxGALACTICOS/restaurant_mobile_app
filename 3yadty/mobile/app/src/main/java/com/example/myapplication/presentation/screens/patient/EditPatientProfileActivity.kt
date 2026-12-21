@@ -1,6 +1,7 @@
 package com.example.myapplication.presentation.screens.patient
 
 import android.os.Bundle
+import android.widget.Toast
 import com.example.myapplication.data.repository.PatientRepositories
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -25,13 +26,16 @@ class EditPatientProfileActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { MyApplicationTheme { EditPatientProfileScreen(onBack = { finish() }, onSaved = { finish() }) } }
+        setContent { MyApplicationTheme { EditPatientProfileScreen(onBack = { finish() }, onSaved = { message ->
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            finish()
+        }) } }
     }
 }
 
 @Composable
-fun EditPatientProfileScreen(onBack: () -> Unit, onSaved: () -> Unit, vm: EditProfileViewModel = viewModel()) {
-    LaunchedEffect(vm.saved) { if (vm.saved) onSaved() }
+fun EditPatientProfileScreen(onBack: () -> Unit, onSaved: (String) -> Unit, vm: EditProfileViewModel = viewModel()) {
+    LaunchedEffect(vm.saved) { if (vm.saved) onSaved(vm.successMessage ?: "تم حفظ البيانات.") }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) vm.imageUri = uri.toString()
     }

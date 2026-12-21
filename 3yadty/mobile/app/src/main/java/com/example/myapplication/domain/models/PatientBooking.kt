@@ -9,5 +9,7 @@ data class PatientBooking(
     val notes: String,
     val queueNumber: Int,
     val waitingMinutes: Int,
-    val status: String = "Upcoming"
+    val status: String = "Upcoming",
+    val appointmentId: String = "",
+    val databaseStatus: String = ""
 )

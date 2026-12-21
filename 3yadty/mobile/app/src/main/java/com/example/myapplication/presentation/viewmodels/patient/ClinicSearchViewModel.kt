@@ -3,6 +3,10 @@ package com.example.myapplication.presentation.viewmodels.patient
 import androidx.compose.runtime.*
 import com.example.myapplication.data.repository.PatientRepositories
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.myapplication.data.repository.SupabasePatientStore
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import com.example.myapplication.domain.models.ClinicSummary
 
 data class ClinicFilters(
@@ -17,6 +21,24 @@ data class ClinicFilters(
 )
 
 class ClinicSearchViewModel : ViewModel() {
+    var loading by mutableStateOf(true)
+        private set
+    var error by mutableStateOf<String?>(null)
+        private set
+
+    init {
+        viewModelScope.launch {
+            try {
+                SupabasePatientStore.refreshClinics()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "تعذر تحميل نتائج البحث. تحقق من الاتصال وحاول مرة أخرى."
+            } finally {
+                loading = false
+            }
+        }
+    }
     var query by mutableStateOf("")
     var filters by mutableStateOf(ClinicFilters())
     val specialties = listOf("الكل", "أمراض جلدية", "طب الأسنان", "طب الأطفال", "أمراض القلب", "الباطنة", "العظام")
@@ -25,15 +47,15 @@ class ClinicSearchViewModel : ViewModel() {
         val matches = PatientRepositories.clinics.items.filter {
             (f.specialty == "الكل" || it.specialty == f.specialty) &&
             listOf(it.name, it.doctor, it.specialty, it.area).any { text -> text.contains(query.trim(), true) } &&
-            it.price <= f.maxPrice && it.distance <= f.maxDistance &&
-            it.waitingMinutes <= f.maxWait && it.rating >= f.minRating &&
+            it.price <= f.maxPrice && (it.distance.isNaN() || it.distance <= f.maxDistance) &&
+            (it.waitingMinutes < 0 || it.waitingMinutes <= f.maxWait) && it.rating >= f.minRating &&
             (!f.todayOnly || it.availableToday) && (!f.openOnly || it.openNow)
         }
         return when (f.sort) {
             "الأقل سعراً" -> matches.sortedBy { it.price }
             "الأعلى تقييماً" -> matches.sortedByDescending { it.rating }
-            "الأقصر انتظاراً" -> matches.sortedBy { it.waitingMinutes }
-            else -> matches.sortedBy { it.distance }
+            "الأقصر انتظاراً" -> matches.sortedBy { if (it.waitingMinutes < 0) Int.MAX_VALUE else it.waitingMinutes }
+            else -> matches.sortedBy { if (it.distance.isNaN()) Double.MAX_VALUE else it.distance }
         }
     }
 }

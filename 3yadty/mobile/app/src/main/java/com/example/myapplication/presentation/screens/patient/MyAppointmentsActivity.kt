@@ -62,7 +62,8 @@ fun MyAppointmentsScreen(onTrack: (PatientBooking) -> Unit, onDetails: (PatientB
                     Tab(selected = tab == index, onClick = { tab = index }, text = { Text("$label (${bookings.count { it.status == statuses[index] }})") })
                 }
             }
-            AppBadge("حجوزات تجريبية")
+            
+            dataVm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Dimens.Small)) {
                 if (filtered.isEmpty()) item { Text("لا توجد حجوزات في هذه القائمة") }
                 items(filtered, key = { it.reference }) { booking ->
@@ -76,7 +77,7 @@ fun MyAppointmentsScreen(onTrack: (PatientBooking) -> Unit, onDetails: (PatientB
                         if (booking.status == "Upcoming") {
                             Row(horizontalArrangement = Arrangement.spacedBy(Dimens.Small)) {
                                 AppButton("تتبع الدور", { onTrack(booking) }, Modifier.weight(1f))
-                                AppButton("إلغاء الحجز", { pendingCancel = booking }, Modifier.weight(1f), outlined = true)
+                                AppButton("إلغاء الحجز", { pendingCancel = booking }, Modifier.weight(1f), outlined = true, enabled = !dataVm.loading && booking.databaseStatus in listOf("pending", "confirmed"))
                             }
                         } else if (booking.status == "Completed") {
                             Row(horizontalArrangement = Arrangement.spacedBy(Dimens.Small)) {
@@ -91,7 +92,7 @@ fun MyAppointmentsScreen(onTrack: (PatientBooking) -> Unit, onDetails: (PatientB
     }
     pendingCancel?.let { booking ->
         AlertDialog(onDismissRequest = { pendingCancel = null }, title = { Text("إلغاء الحجز") },
-            text = { Text("هل تريد إلغاء هذا الحجز التجريبي؟") },
+            text = { Text("هل تريد إلغاء هذا الحجز؟") },
             confirmButton = { TextButton(onClick = { dataVm.cancelBooking(booking.reference); pendingCancel = null }) { Text("تأكيد الإلغاء") } },
             dismissButton = { TextButton(onClick = { pendingCancel = null }) { Text("رجوع") } })
     }

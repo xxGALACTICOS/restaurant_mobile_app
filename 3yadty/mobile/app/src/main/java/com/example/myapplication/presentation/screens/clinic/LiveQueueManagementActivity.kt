@@ -14,6 +14,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
@@ -52,10 +55,68 @@ private fun LiveQueueManagementScreen(
     val currentPatient = ClinicAppointmentsMockRepository.currentQueueAppointment
     val waitingPatients = ClinicAppointmentsMockRepository.waitingQueue
     val context = androidx.compose.ui.platform.LocalContext.current
-    val clinicOpen = ClinicStatusMockRepository.isOpen(context)
+    val scope = rememberCoroutineScope()
+    var clinicOpen by remember { mutableStateOf(ClinicStatusMockRepository.isOpen(context)) }
+    var averageVisitMinutes by remember { mutableIntStateOf(10) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            runCatching {
+                ClinicStatusMockRepository.refreshFromSupabase()
+                ClinicAppointmentsMockRepository.refreshFromSupabase()
+                val settings = SupabaseDataRepository.clinicSettings(SupabaseDataRepository.currentClinicId())
+                averageVisitMinutes = (settings?.get("average_visit_minutes") as? Number)?.toInt()
+                    ?: settings?.get("average_visit_minutes")?.toString()?.toIntOrNull() ?: 10
+                clinicOpen = ClinicStatusMockRepository.isOpen(context)
+            }.onFailure {
+                Toast.makeText(context, it.message ?: "تعذر تحديث قائمة الانتظار", Toast.LENGTH_LONG).show()
+            }
+            delay(30_000)
+        }
+    }
     var actionPatient by remember { mutableStateOf<ClinicAppointment?>(null) }
     var actionType by remember { mutableStateOf("") }
     var showFinishDialog by remember { mutableStateOf(false) }
+    var actionInProgress by remember { mutableStateOf(false) }
+    suspend fun promoteNextPatient() {
+        ClinicAppointmentsMockRepository.refreshFromSupabase()
+        val next = ClinicAppointmentsMockRepository.waitingQueue.firstOrNull()
+        if (next != null) {
+            if (next.status != AppointmentStatus.CHECKED_IN.label) {
+                SupabaseDataRepository.changeBookingStatus(next.reference, "checked_in")
+            }
+            SupabaseDataRepository.changeBookingStatus(next.reference, "in_progress")
+        }
+        ClinicAppointmentsMockRepository.refreshFromSupabase()
+    }
+
+    fun performQueueAction(appointment: ClinicAppointment, action: String) {
+        if (actionInProgress) return
+        actionInProgress = true
+        scope.launch {
+            try {
+                when (action) {
+                    "call" -> {
+                        if (appointment.status != AppointmentStatus.CHECKED_IN.label) {
+                            SupabaseDataRepository.changeBookingStatus(appointment.reference, "checked_in")
+                        }
+                        SupabaseDataRepository.changeBookingStatus(appointment.reference, "in_progress")
+                    }
+                    else -> {
+                        SupabaseDataRepository.changeBookingStatus(appointment.reference, action)
+                        if (action == "skipped" && appointment.status == AppointmentStatus.IN_PROGRESS.label) promoteNextPatient()
+                    }
+                }
+                ClinicAppointmentsMockRepository.refreshFromSupabase()
+                Toast.makeText(context, "Appointment updated.", Toast.LENGTH_SHORT).show()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Toast.makeText(context, error.message ?: "Unable to update appointment.", Toast.LENGTH_LONG).show()
+            } finally {
+                actionInProgress = false
+            }
+        }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -80,7 +141,7 @@ private fun LiveQueueManagementScreen(
                         Text("إدارة قائمة الانتظار", style = MaterialTheme.typography.titleMedium)
                         AppBadge(if (clinicOpen) "العيادة مفتوحة" else "العيادة مغلقة", tone = if (clinicOpen) BadgeTone.Success else BadgeTone.Warning)
                     }
-                    TextButton(onClick = onAddAppointment) { Text("+ موعد") }
+                    TextButton(onClick = { context.startActivity(Intent(context, AddManualAppointmentActivity::class.java)) }) { Text("+ إضافة") }
                 }
             }
 
@@ -92,16 +153,14 @@ private fun LiveQueueManagementScreen(
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         QueueStatCard("عدد المنتظرين", waitingPatients.size.toString(), Modifier.weight(1f))
-                        QueueStatCard("وقت الانتظار المتوقع", "${waitingPatients.size * 5} دقيقة", Modifier.weight(1f))
+                        QueueStatCard("وقت الانتظار المتوقع", (waitingPatients.size * averageVisitMinutes).toString() + " دقيقة", Modifier.weight(1f))
                     }
                 }
                 item {
                     if (currentPatient == null) {
                         EmptyQueueCard("لا يوجد مريض داخل غرفة الطبيب", "قائمة الانتظار جاهزة. يمكنك استدعاء المريض التالي.")
                     } else {
-                        CurrentPatientCard(currentPatient, onFinish = { showFinishDialog = true }, onSkip = {
-                            ClinicAppointmentsMockRepository.skipCurrentPatient()
-                        })
+                        CurrentPatientCard(currentPatient, enabled = !actionInProgress, onFinish = { showFinishDialog = true }, onSkip = { performQueueAction(currentPatient, "skipped") })
                     }
                 }
                 item {
@@ -118,11 +177,8 @@ private fun LiveQueueManagementScreen(
                     items(waitingPatients, key = { it.appointmentId }) { appointment ->
                         WaitingPatientCard(
                             appointment,
-                            onCall = {
-                                if (!ClinicAppointmentsMockRepository.startConsultation(appointment.appointmentId)) {
-                                    Toast.makeText(context, "يوجد مريض داخل غرفة الطبيب بالفعل", Toast.LENGTH_SHORT).show()
-                                }
-                            },
+                            enabled = !actionInProgress,
+                            onCall = { performQueueAction(appointment, "call") },
                             onPostpone = { actionPatient = appointment; actionType = "postpone" },
                             onSkip = { actionPatient = appointment; actionType = "skip" }
                         )
@@ -138,9 +194,28 @@ private fun LiveQueueManagementScreen(
             title = { Text("إنهاء الكشف") },
             text = { Text("هل انتهى الكشف للمريض ${currentPatient?.patientName}؟ سيتم استدعاء المريض التالي تلقائياً.") },
             confirmButton = {
-                TextButton(onClick = { ClinicAppointmentsMockRepository.finishCurrentConsultation(); showFinishDialog = false }) {
-                    Text("إنهاء الكشف")
-                }
+                TextButton(onClick = {
+                    val current = currentPatient
+                    if (current != null) {
+                        if (!actionInProgress) {
+                            actionInProgress = true
+                            scope.launch {
+                            try {
+                                SupabaseDataRepository.changeBookingStatus(current.reference, "completed")
+                                promoteNextPatient()
+                                Toast.makeText(context, "Consultation completed.", Toast.LENGTH_SHORT).show()
+                            } catch (error: CancellationException) {
+                                throw error
+                            } catch (error: Exception) {
+                                Toast.makeText(context, error.message ?: "Unable to finish consultation.", Toast.LENGTH_LONG).show()
+                            } finally {
+                                actionInProgress = false
+                                showFinishDialog = false
+                            }
+                            }
+                        }
+                    } else { showFinishDialog = false }
+                }, enabled = !actionInProgress) { Text(if (actionInProgress) "جارٍ التنفيذ..." else "إنهاء الكشف") }
             },
             dismissButton = { TextButton(onClick = { showFinishDialog = false }) { Text("رجوع") } }
         )
@@ -155,10 +230,9 @@ private fun LiveQueueManagementScreen(
                 else "هل تريد تخطي دور ${appointment.patientName}؟") },
             confirmButton = {
                 TextButton(onClick = {
-                    if (postpone) ClinicAppointmentsMockRepository.postponePatient(appointment.appointmentId)
-                    else ClinicAppointmentsMockRepository.skipPatient(appointment.appointmentId)
+                    performQueueAction(appointment, if (postpone) "postpone" else "skipped")
                     actionPatient = null
-                }) { Text("تأكيد") }
+                }, enabled = !actionInProgress) { Text(if (actionInProgress) "جارٍ التنفيذ..." else "تأكيد") }
             },
             dismissButton = { TextButton(onClick = { actionPatient = null }) { Text("إلغاء") } }
         )
@@ -180,7 +254,7 @@ private fun QueueStatCard(title: String, value: String, modifier: Modifier = Mod
 }
 
 @Composable
-private fun CurrentPatientCard(appointment: ClinicAppointment, onFinish: () -> Unit, onSkip: () -> Unit) {
+private fun CurrentPatientCard(appointment: ClinicAppointment, enabled: Boolean, onFinish: () -> Unit, onSkip: () -> Unit) {
     Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
         border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary)) {
@@ -202,8 +276,8 @@ private fun CurrentPatientCard(appointment: ClinicAppointment, onFinish: () -> U
                 AppBadge("جاري الكشف", tone = BadgeTone.Success)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onFinish, Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) { Text("إنهاء الكشف") }
-                OutlinedButton(onClick = onSkip, Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) { Text("تخطي الدور") }
+                Button(onClick = onFinish, Modifier.weight(1f), enabled = enabled, shape = RoundedCornerShape(10.dp)) { Text("إنهاء الكشف") }
+                OutlinedButton(onClick = onSkip, Modifier.weight(1f), enabled = enabled, shape = RoundedCornerShape(10.dp)) { Text("تخطي الدور") }
             }
         }
     }
@@ -211,7 +285,7 @@ private fun CurrentPatientCard(appointment: ClinicAppointment, onFinish: () -> U
 
 @Composable
 private fun WaitingPatientCard(
-    appointment: ClinicAppointment, onCall: () -> Unit, onPostpone: () -> Unit, onSkip: () -> Unit
+    appointment: ClinicAppointment, enabled: Boolean, onCall: () -> Unit, onPostpone: () -> Unit, onSkip: () -> Unit
 ) {
     Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -235,13 +309,13 @@ private fun WaitingPatientCard(
                 AppBadge("في الانتظار", tone = BadgeTone.Warning)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Button(onClick = onCall, Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)) {
+                Button(onClick = onCall, Modifier.weight(1f), enabled = enabled, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)) {
                     Text("استدعاء", style = MaterialTheme.typography.labelSmall)
                 }
-                OutlinedButton(onClick = onPostpone, Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)) {
+                OutlinedButton(onClick = onPostpone, Modifier.weight(1f), enabled = enabled, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)) {
                     Text("تأجيل", style = MaterialTheme.typography.labelSmall)
                 }
-                OutlinedButton(onClick = onSkip, Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                OutlinedButton(onClick = onSkip, Modifier.weight(1f), enabled = enabled, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
                     Text("تخطي", style = MaterialTheme.typography.labelSmall)
                 }

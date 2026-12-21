@@ -11,6 +11,7 @@ import kotlinx.coroutines.CancellationException
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+import com.example.myapplication.core.InputValidation
 
 class BookingViewModel(
     private val repository: BookingRepository = PatientRepositories.bookings,
@@ -19,8 +20,8 @@ class BookingViewModel(
     private val days = (0..3).map { offset -> Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, offset) }.time }
     val dates = days.map { SimpleDateFormat("EEEE dd MMMM", Locale.forLanguageTag("ar-EG")).format(it) }
     val periods = listOf("الفترة المسائية", "الفترة الليلية")
-    var day by mutableStateOf(0)
-    var period by mutableStateOf(0)
+    var day by mutableIntStateOf(0)
+    var period by mutableIntStateOf(0)
     var name by mutableStateOf(profile.name)
     var notes by mutableStateOf("")
     var error by mutableStateOf<String?>(null)
@@ -38,14 +39,18 @@ class BookingViewModel(
 
     fun confirm(clinic: ClinicSummary) {
         if (loading || confirmed != null) return
-        if (name.isBlank()) { error = "أدخل اسم المريض"; return }
+        if (!InputValidation.isValidName(name, 3, 150)) { error = "أدخل اسم المريض بشكل صحيح (3 إلى 150 حرفاً)"; return }
+        if (!InputValidation.isValidIsoDate(SimpleDateFormat("yyyy-MM-dd", Locale.US).format(days[day]))) {
+            error = "تاريخ الموعد غير صحيح"; return
+        }
+        if (notes.trim().length > 1000) { error = "الملاحظات يجب ألا تتجاوز 1000 حرف"; return }
         val request = request(clinic)
         loading = true
         error = null
         viewModelScope.launch {
             try { confirmed = repository.create(request) }
             catch (e: CancellationException) { throw e }
-            catch (e: Exception) { error = "تعذر تأكيد الحجز. حاول مرة أخرى." }
+            catch (e: Exception) { error = e.message ?: "تعذر تأكيد الحجز. حاول مرة أخرى." }
             finally { loading = false }
         }
     }

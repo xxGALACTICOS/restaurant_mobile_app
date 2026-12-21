@@ -1,6 +1,7 @@
 package com.example.myapplication.data.repository
 
 import androidx.compose.runtime.mutableStateListOf
+import com.example.myapplication.data.repository.SupabaseDataRepository
 
 data class ClinicPatientVisit(
     val title: String,
@@ -32,43 +33,59 @@ data class ClinicPatient(
 }
 
 object ClinicPatientsMockRepository {
-    val patients = mutableStateListOf(
-        ClinicPatient(
-            "patient-001", "أحمد محمود علي", "01012345678", 12, "12 ديسمبر 2026",
-            "ahmed.mahmoud@gmail.com",
-            listOf(
-                ClinicPatientVisit("كشف جلدية", "12 ديسمبر 2026", "03:30 م", "مكتمل"),
-                ClinicPatientVisit("استشارة متابعة", "28 نوفمبر 2026", "05:00 م", "مكتمل")
-            ),
-            listOf(
-                ClinicPatientPayment("كشف — 12 ديسمبر", "12 ديسمبر 2026", "نقداً بالعيادة", 300),
-                ClinicPatientPayment("استشارة — 28 نوفمبر", "28 نوفمبر 2026", "محفظة إلكترونية", 150)
+    val patients = mutableStateListOf<ClinicPatient>()
+
+    suspend fun refreshFromSupabase() {
+        val clinicId = SupabaseDataRepository.currentClinicId()
+        val rows = SupabaseDataRepository.clinicPatients(clinicId)
+        val appointmentRows = SupabaseDataRepository.appointmentsForClinic(clinicId)
+        val transactionRows = SupabaseDataRepository.transactions(clinicId)
+        val mapped = rows.map { row ->
+            val patientId = row["id"]?.toString().orEmpty()
+            val profileId = row["patient_profile_id"]?.toString()
+            val visits = appointmentRows.filter {
+                it["clinic_patient_id"]?.toString() == patientId ||
+                    (!profileId.isNullOrBlank() && it["patient_profile_id"]?.toString() == profileId)
+            }.sortedByDescending { it["appointment_date"]?.toString().orEmpty() }
+            val visitIds = visits.mapNotNull { it["id"]?.toString() }.toSet()
+            val payments = transactionRows.filter { it["appointment_id"]?.toString() in visitIds }
+                .map { transaction ->
+                    val amount = (transaction["amount"] as? Number)?.toDouble()
+                        ?: transaction["amount"]?.toString()?.toDoubleOrNull() ?: 0.0
+                    ClinicPatientPayment(
+                        title = transaction["category"]?.toString().orEmpty()
+                            .ifBlank { transaction["type"]?.toString().orEmpty() },
+                        date = transaction["transaction_date"]?.toString().orEmpty(),
+                        method = transaction["payment_method"]?.toString().orEmpty(),
+                        amount = amount.toInt()
+                    )
+                }
+            val lastDate = visits.firstOrNull()?.get("appointment_date")?.toString().orEmpty()
+            val formattedLastDate = try {
+                val parsed = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).parse(lastDate)
+                if (parsed != null) java.text.SimpleDateFormat("dd MMMM yyyy", java.util.Locale("ar", "EG")).format(parsed) else lastDate
+            } catch (_: Exception) { lastDate }
+            ClinicPatient(
+                patientId = patientId,
+                fullName = row["full_name"]?.toString().orEmpty(),
+                phone = row["phone"]?.toString().orEmpty(),
+                totalVisits = visits.size,
+                lastVisitDate = formattedLastDate.ifBlank { "لا توجد زيارات" },
+                email = row["email"]?.toString().orEmpty(),
+                visits = visits.map { visit ->
+                    ClinicPatientVisit(
+                        "موعد عيادة",
+                        visit["appointment_date"]?.toString().orEmpty(),
+                        visit["scheduled_time"]?.toString()?.take(5).orEmpty(),
+                        visit["status"]?.toString().orEmpty()
+                    )
+                },
+                payments = payments
             )
-        ),
-        ClinicPatient(
-            "patient-002", "نورهان السيد", "01098765432", 3, "16 ديسمبر 2026",
-            "nourhan.elsayed@example.com",
-            listOf(
-                ClinicPatientVisit("كشف جلدية", "16 ديسمبر 2026", "02:45 م", "جاري الكشف"),
-                ClinicPatientVisit("متابعة", "30 نوفمبر 2026", "04:00 م", "مكتمل")
-            ),
-            listOf(
-                ClinicPatientPayment("كشف — 16 ديسمبر", "16 ديسمبر 2026", "نقداً بالعيادة", 300)
-            )
-        ),
-        ClinicPatient(
-            "patient-003", "كريم مصطفى", "01122334455", 2, "5 ديسمبر 2026",
-            "karim.mostafa@example.com",
-            listOf(ClinicPatientVisit("جلسة علاجية", "5 ديسمبر 2026", "03:00 م", "مكتمل")),
-            listOf(ClinicPatientPayment("جلسة علاجية", "5 ديسمبر 2026", "محفظة إلكترونية", 600))
-        ),
-        ClinicPatient(
-            "patient-004", "محمد سمير", "01234567890", 1, "16 ديسمبر 2026",
-            "mohamed.samir@example.com",
-            listOf(ClinicPatientVisit("كشف أول مرة", "16 ديسمبر 2026", "01:30 م", "مكتمل")),
-            listOf(ClinicPatientPayment("كشف أول مرة", "16 ديسمبر 2026", "نقداً بالعيادة", 300))
-        )
-    )
+        }
+        patients.clear()
+        patients.addAll(mapped)
+    }
 
     fun searchPatients(query: String): List<ClinicPatient> {
         val normalizedQuery = query.trim()

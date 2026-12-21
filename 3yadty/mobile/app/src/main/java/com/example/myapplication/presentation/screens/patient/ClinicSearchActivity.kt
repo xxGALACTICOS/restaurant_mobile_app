@@ -38,7 +38,15 @@ class ClinicSearchActivity : ComponentActivity() {
                     vm.filters = vm.filters.copy(specialty = intent.getStringExtra("specialty") ?: "الكل")
                 }
                 ClinicSearchScreen(vm, initialFilters = intent.getBooleanExtra("show_filters", false), onHome = { finish() }, onOpen = {
-                    val clinic = PatientRepositories.clinics.items.find { clinic -> clinic.name == it }; if (it == "حسابي") startActivity(Intent(this, PatientProfileActivity::class.java)) else if (it == "حجوزاتي") startActivity(Intent(this, MyAppointmentsActivity::class.java)) else if (clinic != null) startActivity(Intent(this, ClinicDetailsActivity::class.java).putExtra("clinic_id", clinic.id)) else Toast.makeText(this, "سيتم تنفيذ: " + it, Toast.LENGTH_SHORT).show()
+                    val clinic = PatientRepositories.clinics.items.find { clinic -> clinic.name == it }
+                    when {
+                        it == "حسابي" -> startActivity(Intent(this, PatientProfileActivity::class.java))
+                        it == "حجوزاتي" -> startActivity(Intent(this, MyAppointmentsActivity::class.java))
+                        it == "المساعد" -> startActivity(io.flutter.embedding.android.FlutterActivity.withNewEngine()
+                            .initialRoute("/patient-ai-assistant").build(this))
+                        clinic != null -> startActivity(Intent(this, ClinicDetailsActivity::class.java).putExtra("clinic_id", clinic.id))
+                        else -> Toast.makeText(this, "تعذر فتح الوجهة المطلوبة.", Toast.LENGTH_SHORT).show()
+                    }
                 })
             }
         }
@@ -61,6 +69,8 @@ fun ClinicSearchScreen(vm: ClinicSearchViewModel, onHome: () -> Unit, onOpen: (S
         }
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(Dimens.Medium), verticalArrangement = Arrangement.spacedBy(Dimens.Small)) {
+            if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AppSearchBar(vm.query, { vm.query = it }, Modifier.weight(1f), placeholder = "ابحث عن دكتور أو تخصص")
                 TextButton(onClick = { showFilters = true }) { Text("فلترة") }
@@ -77,7 +87,7 @@ fun ClinicSearchScreen(vm: ClinicSearchViewModel, onHome: () -> Unit, onOpen: (S
                     TextButton(onClick = { mapMode = true }) { Text("خريطة") }
                 }
             }
-            if (!mapMode) AppBadge("بيانات تجريبية")
+            
             if (mapMode) PatientClinicMap(results, { onOpen(it.name) }, Modifier.weight(1f))
             else LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Dimens.Small)) {
                 if (results.isEmpty()) item { Text("لا توجد عيادات مطابقة") }
@@ -103,12 +113,12 @@ private fun SearchClinicCard(clinic: ClinicSummary, onClick: () -> Unit) {
                 tone = if (!clinic.openNow) BadgeTone.Neutral else if (clinic.waitingMinutes > 30) BadgeTone.Warning else BadgeTone.Success)
         }
         Text(clinic.name)
-        Text("${clinic.specialty} • ${clinic.area} (${clinic.distance} كم)", style = MaterialTheme.typography.bodySmall)
+        Text(clinic.specialty + " • " + clinic.area + " • " + if (clinic.distance.isNaN()) "المسافة غير متاحة" else clinic.distance.toString() + " كم", style = MaterialTheme.typography.bodySmall)
         Text("★ ${clinic.rating}     ${clinic.price} ج.م")
         Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.medium) {
             Row(Modifier.fillMaxWidth().padding(Dimens.Small), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("المنتظرون: ${clinic.waitingPatients}", style = MaterialTheme.typography.bodySmall)
-                Text("الانتظار: ${clinic.waitingMinutes} دقيقة", style = MaterialTheme.typography.bodySmall)
+                Text("المنتظرون: " + if (clinic.waitingPatients >= 0) clinic.waitingPatients.toString() else "غير متاح", style = MaterialTheme.typography.bodySmall)
+                Text("الانتظار: " + if (clinic.waitingMinutes >= 0) clinic.waitingMinutes.toString() + " دقيقة" else "غير متاح", style = MaterialTheme.typography.bodySmall)
             }
         }
     }

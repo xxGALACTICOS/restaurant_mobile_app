@@ -14,14 +14,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.example.myapplication.data.repository.ClinicMockRepository
 import com.example.myapplication.data.repository.ClinicStatusMockRepository
+import com.example.myapplication.data.repository.SupabaseDataRepository
+import com.example.myapplication.data.remote.SupabaseRuntime
 import com.example.myapplication.presentation.screens.auth.LoginActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,20 +48,33 @@ class ClinicMoreActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val account = ClinicMockRepository.getAccount(this)
         setContent {
             MyApplicationTheme {
+                var clinicName by remember { mutableStateOf("العيادة") }
+                var doctorName by remember { mutableStateOf("الطبيب") }
+                var specialization by remember { mutableStateOf("") }
+                LaunchedEffect(Unit) {
+                    runCatching {
+                        val id = SupabaseDataRepository.currentClinicId()
+                        val clinic = SupabaseDataRepository.clinic(id)
+                        clinicName = clinic?.get("name")?.toString().orEmpty().ifBlank { "العيادة" }
+                        doctorName = clinic?.get("doctor_name")?.toString().orEmpty().ifBlank { "الطبيب" }
+                        specialization = clinic?.get("specialty")?.toString().orEmpty()
+                        ClinicStatusMockRepository.refreshFromSupabase()
+                        clinicOpen = ClinicStatusMockRepository.isOpen(this@ClinicMoreActivity)
+                    }
+                }
                 ClinicMoreScreen(
-                    clinicName = account?.clinicName ?: "عيادة الشفاء",
-                    doctorName = account?.doctorName ?: "د. أحمد محمد",
-                    specialization = account?.specialization ?: "جلدية",
+                    clinicName = clinicName,
+                    doctorName = doctorName,
+                    specialization = specialization,
                     isOpen = clinicOpen,
                     onBack = { finish() },
                     onOpen = { destination ->
                         when (destination) {
                             "المرضى" -> startActivity(Intent(this, PatientsListActivity::class.java))
                             "التحليلات والتقارير" -> startActivity(
-                                FlutterActivity.withNewEngine().initialRoute("/analytics").build(this)
+                                FlutterActivity.NewEngineIntentBuilder(ClinicAnalyticsFlutterActivity::class.java).initialRoute("/analytics").build(this)
                             )
                             "المساعد الذكي للعيادة" -> startActivity(
                                 FlutterActivity.withNewEngine().initialRoute("/ai-assistant").build(this)
@@ -79,6 +95,7 @@ class ClinicMoreActivity : ComponentActivity() {
                         }
                     },
                     onLogout = {
+                        SupabaseRuntime.store.clear()
                         startActivity(Intent(this, LoginActivity::class.java).apply {
                             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
                         })

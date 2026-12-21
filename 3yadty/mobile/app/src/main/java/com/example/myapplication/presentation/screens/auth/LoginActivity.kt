@@ -2,7 +2,6 @@ package com.example.myapplication.presentation.screens.auth
 
 import android.content.Intent
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -13,7 +12,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import com.example.myapplication.domain.repository.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -21,7 +19,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.myapplication.R
-import com.example.myapplication.data.repository.ClinicMockRepository
+import com.example.myapplication.domain.repository.*
 import com.example.myapplication.presentation.components.*
 import com.example.myapplication.presentation.screens.clinic.ClinicDashboardActivity
 import com.example.myapplication.presentation.screens.patient.PatientHomeActivity
@@ -37,23 +35,7 @@ class LoginActivity : ComponentActivity() {
                 LoginScreen(
                     onBack = { finish() },
                     onRegister = { startActivity(Intent(this, AccountTypeActivity::class.java)) },
-                    onForgotPassword = {
-                        startActivity(Intent(this, ForgotPasswordActivity::class.java))
-                    },
-                    onClinicLogin = { identifier, password ->
-                        val clinic = ClinicMockRepository.findByIdentifier(this, identifier)
-                        if (clinic == null) {
-                            false
-                        } else {
-                            if (clinic.password == password) {
-                                startActivity(Intent(this, ClinicDashboardActivity::class.java))
-                                finish()
-                            } else {
-                                Toast.makeText(this, "Incorrect password", Toast.LENGTH_SHORT).show()
-                            }
-                            true
-                        }
-                    },
+                    onForgotPassword = { startActivity(Intent(this, ForgotPasswordActivity::class.java)) },
                     onValid = { session ->
                         when (session.role) {
                             AccountRole.Patient -> startActivity(Intent(this, PatientHomeActivity::class.java))
@@ -72,7 +54,6 @@ fun LoginScreen(
     onBack: () -> Unit,
     onRegister: () -> Unit,
     onForgotPassword: () -> Unit,
-    onClinicLogin: (String, String) -> Boolean,
     onValid: (AuthSession) -> Unit,
     vm: LoginViewModel = viewModel()
 ) {
@@ -89,21 +70,10 @@ fun LoginScreen(
                 AppCard(Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(Dimens.Medium)) {
                         Text("مرحباً بعودتك", style = MaterialTheme.typography.headlineLarge)
-                        Text("سجل دخولك لمتابعة مواعيدك ودورك المباشر.")
-                        AppTextField(
-                            value = vm.identifier,
-                            onValueChange = { vm.identifier = it },
-                            label = "البريد الإلكتروني أو رقم الهاتف",
-                            placeholder = "example@mail.com أو 010...",
-                            error = vm.identifierError
-                        )
-                        AppTextField(
-                            value = vm.password,
-                            onValueChange = { vm.password = it },
-                            label = "كلمة المرور",
-                            isPassword = true,
-                            error = vm.passwordError
-                        )
+                        Text("سجل دخولك باستخدام بريدك الإلكتروني وكلمة المرور.")
+                        AppTextField(vm.identifier, { vm.identifier = it }, "البريد الإلكتروني",
+                            placeholder = "example@mail.com", error = vm.identifierError, keyboardType = androidx.compose.ui.text.input.KeyboardType.Email)
+                        AppTextField(vm.password, { vm.password = it }, "كلمة المرور", isPassword = true, error = vm.passwordError)
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Checkbox(vm.rememberMe, { vm.rememberMe = it })
@@ -113,16 +83,7 @@ fun LoginScreen(
                         }
                         if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                         vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                        AppButton(
-                            "تسجيل الدخول",
-                            {
-                                if (vm.validate() && !onClinicLogin(vm.identifier, vm.password)) {
-                                    vm.login()
-                                }
-                            },
-                            Modifier.fillMaxWidth(),
-                            enabled = !vm.loading
-                        )
+                        AppButton("تسجيل الدخول", { vm.login() }, Modifier.fillMaxWidth(), enabled = !vm.loading)
                     }
                 }
             }

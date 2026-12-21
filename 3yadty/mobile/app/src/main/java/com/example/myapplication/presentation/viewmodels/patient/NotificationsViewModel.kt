@@ -3,14 +3,14 @@ package com.example.myapplication.presentation.viewmodels.patient
 import androidx.compose.runtime.*
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.myapplication.data.repository.MockNotificationRepository
+import com.example.myapplication.data.repository.SupabaseNotificationRepository
 import com.example.myapplication.domain.models.PatientNotification
 import com.example.myapplication.domain.repository.NotificationRepository
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 
 class NotificationsViewModel(
-    private val repository: NotificationRepository = MockNotificationRepository
+    private val repository: NotificationRepository = SupabaseNotificationRepository
 ) : ViewModel() {
     var items by mutableStateOf<List<PatientNotification>>(emptyList())
         private set

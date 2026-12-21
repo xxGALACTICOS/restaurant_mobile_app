@@ -49,7 +49,7 @@ fun NotificationsScreen(onBack: () -> Unit, vm: NotificationsViewModel = viewMod
         LazyColumn(Modifier.fillMaxSize().padding(padding),
             contentPadding = PaddingValues(Dimens.Medium),
             verticalArrangement = Arrangement.spacedBy(Dimens.Small)) {
-            item { AppBadge("إشعارات تجريبية") }
+            item { AppBadge("إشعارات الحساب") }
             if (vm.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
             vm.error?.let { message ->
                 item {

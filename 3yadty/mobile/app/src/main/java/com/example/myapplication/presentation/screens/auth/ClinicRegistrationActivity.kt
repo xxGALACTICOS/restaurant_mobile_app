@@ -33,8 +33,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import com.example.myapplication.data.repository.ClinicMockAccount
-import com.example.myapplication.data.repository.ClinicMockRepository
 import com.example.myapplication.presentation.components.*
 import com.example.myapplication.presentation.screens.auth.LoginActivity
 import com.example.myapplication.presentation.viewmodels.ClinicRegistrationViewModel
@@ -48,7 +46,8 @@ class ClinicRegistrationActivity : ComponentActivity() {
             MyApplicationTheme {
                 ClinicRegistrationScreen(
                     onBack = { finish() },
-                    onValid = {
+                    onValid = { message ->
+                        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
                         startActivity(Intent(this, LoginActivity::class.java))
                         finish()
                     }
@@ -61,9 +60,10 @@ class ClinicRegistrationActivity : ComponentActivity() {
 @Composable
 fun ClinicRegistrationScreen(
     onBack: () -> Unit,
-    onValid: () -> Unit,
+    onValid: (String) -> Unit,
     vm: ClinicRegistrationViewModel = viewModel()
 ) {
+    LaunchedEffect(vm.successMessage) { vm.successMessage?.let(onValid) }
     var expanded by remember { mutableStateOf(false) }
     var showMapPicker by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -77,12 +77,16 @@ fun ClinicRegistrationScreen(
         initialValue = null,
         key1 = vm.imageUri
     ) {
-        value = vm.imageUri?.let { imageUri ->
-            withContext(Dispatchers.IO) {
-                context.contentResolver.openInputStream(Uri.parse(imageUri))?.use { stream ->
-                    BitmapFactory.decodeStream(stream)?.asImageBitmap()
+        value = try {
+            vm.imageUri?.let { imageUri ->
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(Uri.parse(imageUri))?.use { stream ->
+                        BitmapFactory.decodeStream(stream)?.asImageBitmap()
+                    }
                 }
             }
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -165,7 +169,7 @@ fun ClinicRegistrationScreen(
                         label = "سعر الكشف (ج.م)",
                         modifier = Modifier.weight(1f),
                         placeholder = "300",
-                        keyboardType = KeyboardType.Number,
+                        keyboardType = KeyboardType.Decimal,
                         error = vm.errors["price"]
                     )
                 }
@@ -249,32 +253,18 @@ fun ClinicRegistrationScreen(
                     )
                 }
 
+                vm.errors["location"]?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                vm.errorMessage?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 AppButton(
                     text = "إنشاء حساب العيادة",
-                    onClick = {
-                        if (vm.validate()) {
-                            ClinicMockRepository.save(
-                                context,
-                                ClinicMockAccount(
-                                    clinicName = vm.clinicName.trim(),
-                                    doctorName = vm.doctorName.trim(),
-                                    specialization = vm.specialization,
-                                    phone = vm.phone.trim(),
-                                    price = vm.price.trim(),
-                                    email = vm.email.trim(),
-                                    address = vm.address.trim(),
-                                    password = vm.password,
-                                    latitude = vm.selectedLatitude,
-                                    longitude = vm.selectedLongitude,
-                                    imageUri = vm.imageUri
-                                )
-                            )
-                            Toast.makeText(context, "Clinic account created", Toast.LENGTH_SHORT).show()
-                            onValid()
-
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
+                    onClick = { vm.register() },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !vm.loading
                 )
             }
         }

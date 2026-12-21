@@ -30,10 +30,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
-import com.example.myapplication.data.repository.ClinicMockAccount
-import com.example.myapplication.data.repository.ClinicMockRepository
+import com.example.myapplication.data.repository.SupabaseDataRepository
+import com.example.myapplication.data.remote.SupabaseRuntime
+import kotlinx.coroutines.launch
 import com.example.myapplication.presentation.screens.auth.ClinicMapPickerDialog
 import com.example.myapplication.ui.theme.MyApplicationTheme
+import com.example.myapplication.core.InputValidation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -63,32 +65,55 @@ private fun ClinicSettingsScreen(
     onSaved: () -> Unit
 ) {
     val context = LocalContext.current
-    val account = remember { ClinicMockRepository.getAccount(context) }
-    val extraPrefs = remember {
-        context.getSharedPreferences("clinic_settings_mock", android.content.Context.MODE_PRIVATE)
-    }
+    val scope = rememberCoroutineScope()
+    var clinicId by remember { mutableStateOf<Long?>(null) }
+    var loaded by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var saveError by remember { mutableStateOf<String?>(null) }
+    var clinicName by remember { mutableStateOf("") }
+    var doctorName by remember { mutableStateOf("") }
+    var specialization by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var price by remember { mutableStateOf("") }
+    var duration by remember { mutableStateOf("10") }
+    var phone by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
+    var address by remember { mutableStateOf("") }
+    var isOpen by remember { mutableStateOf(true) }
+    var imageUri by remember { mutableStateOf<String?>(null) }
+    var latitude by remember { mutableStateOf<Double?>(null) }
+    var longitude by remember { mutableStateOf<Double?>(null) }
 
-    var clinicName by remember { mutableStateOf(account?.clinicName.orEmpty()) }
-    var doctorName by remember { mutableStateOf(account?.doctorName.orEmpty()) }
-    var specialization by remember { mutableStateOf(account?.specialization.orEmpty()) }
-    var description by remember {
-        mutableStateOf(extraPrefs.getString("description", "عيادة متخصصة في تقديم رعاية طبية متميزة للمرضى.").orEmpty())
+    LaunchedEffect(Unit) {
+        runCatching {
+            val id = SupabaseDataRepository.currentClinicId()
+            val clinic = SupabaseDataRepository.clinic(id) ?: error("لم يتم العثور على العيادة.")
+            clinicId = id
+            clinicName = clinic["name"]?.toString().orEmpty()
+            doctorName = clinic["doctor_name"]?.toString().orEmpty()
+            specialization = clinic["specialty"]?.toString().orEmpty()
+            price = clinic["price"]?.toString().orEmpty()
+            phone = clinic["phone"]?.toString().orEmpty()
+            address = clinic["address"]?.toString().orEmpty()
+            latitude = clinic["latitude"]?.toString()?.toDoubleOrNull()
+            longitude = clinic["longitude"]?.toString()?.toDoubleOrNull()
+            email = SupabaseRuntime.store.email().orEmpty()
+            val settings = SupabaseDataRepository.clinicSettings(id)
+            if (settings != null) {
+                isOpen = settings["is_open"] as? Boolean ?: true
+                duration = settings["average_visit_minutes"]?.toString() ?: "10"
+            }
+        }.onFailure { saveError = it.message ?: "تعذر تحميل إعدادات العيادة." }
+        loaded = true
     }
-    var price by remember { mutableStateOf(account?.price.orEmpty()) }
-    var duration by remember { mutableStateOf(extraPrefs.getString("duration", "15").orEmpty()) }
-    var phone by remember { mutableStateOf(account?.phone.orEmpty()) }
-    var email by remember { mutableStateOf(account?.email.orEmpty()) }
-    var address by remember { mutableStateOf(account?.address.orEmpty()) }
-    var isOpen by remember { mutableStateOf(extraPrefs.getBoolean("is_open", true)) }
-    var imageUri by remember { mutableStateOf(account?.imageUri) }
-    var latitude by remember { mutableStateOf(account?.latitude) }
-    var longitude by remember { mutableStateOf(account?.longitude) }
     var showSpecialties by remember { mutableStateOf(false) }
     var showMapPicker by remember { mutableStateOf(false) }
     var clinicNameError by remember { mutableStateOf<String?>(null) }
     var doctorNameError by remember { mutableStateOf<String?>(null) }
     var phoneError by remember { mutableStateOf<String?>(null) }
     var priceError by remember { mutableStateOf<String?>(null) }
+    var durationError by remember { mutableStateOf<String?>(null) }
+    var addressError by remember { mutableStateOf<String?>(null) }
 
     val specialties = listOf("أمراض جلدية", "طب الأسنان", "طب الأطفال", "أمراض القلب", "الباطنة", "العظام")
 
@@ -150,46 +175,83 @@ private fun ClinicSettingsScreen(
             ) {
                 Button(
                     onClick = {
-                        clinicNameError = if (clinicName.isBlank()) "أدخل اسم العيادة" else null
-                        doctorNameError = if (doctorName.isBlank()) "أدخل اسم الطبيب" else null
-                        phoneError = if (phone.length < 10) "أدخل رقم هاتف صحيح" else null
-                        priceError = if (price.toDoubleOrNull() == null || price.toDoubleOrNull()!! <= 0) "أدخل سعر كشف صحيح" else null
+                        if (!loaded || clinicId == null || saving) return@Button
+                        clinicNameError = if (!InputValidation.isValidName(clinicName, 3, 120)) "اسم العيادة غير صحيح" else null
+                        doctorNameError = if (!InputValidation.isValidName(doctorName, 3, 100)) "اسم الطبيب غير صحيح" else null
+                        phoneError = if (!InputValidation.isValidEgyptianMobile(phone)) "أدخل رقم هاتف مصري صحيح" else null
+                        val parsedPrice = price.trim().toDoubleOrNull()
+                        priceError = if (!InputValidation.isValidPositiveAmount(price, 99_999_999.99)) "أدخل سعر كشف صحيح" else null
+                        val parsedDuration = duration.trim().toIntOrNull()
+                        durationError = if (parsedDuration == null || parsedDuration !in 1..240) "مدة الكشف يجب أن تكون من 1 إلى 240 دقيقة" else null
+                        addressError = if (address.trim().length !in 5..300) "أدخل عنواناً صحيحاً للعيادة" else null
+                        val emailValid = InputValidation.isValidEmail(email) && email.trim() == SupabaseRuntime.store.email().orEmpty().trim()
+                        val locationValid = (latitude == null && longitude == null) ||
+                            (latitude != null && longitude != null && latitude!!.isFinite() && longitude!!.isFinite() &&
+                                latitude!! in -90.0..90.0 && longitude!! in -180.0..180.0)
 
                         if (clinicNameError == null && doctorNameError == null &&
-                            phoneError == null && priceError == null && specialization.isNotBlank()
+                            phoneError == null && priceError == null && durationError == null && addressError == null &&
+                            specialization in specialties && emailValid && locationValid
                         ) {
-                            ClinicMockRepository.save(
-                                context,
-                                ClinicMockAccount(
-                                    clinicName = clinicName.trim(),
-                                    doctorName = doctorName.trim(),
-                                    specialization = specialization,
-                                    phone = phone.trim(),
-                                    price = price.trim(),
-                                    email = email.trim(),
-                                    address = address.trim(),
-                                    password = account?.password.orEmpty(),
-                                    latitude = latitude,
-                                    longitude = longitude,
-                                    imageUri = imageUri
-                                )
-                            )
-                            extraPrefs.edit()
-                                .putString("description", description.trim())
-                                .putString("duration", duration.trim())
-                                .putBoolean("is_open", isOpen)
-                                .apply()
-                            Toast.makeText(context, "تم حفظ إعدادات العيادة بنجاح", Toast.LENGTH_SHORT).show()
-                            onSaved()
-                        } else if (specialization.isBlank()) {
-                            Toast.makeText(context, "اختر التخصص الطبي", Toast.LENGTH_SHORT).show()
+                            saving = true
+                            saveError = null
+                            scope.launch {
+                                try {
+                                    val id = clinicId
+                                        ?: throw IllegalStateException("تعذر تحديد العيادة الحالية. أعد فتح الشاشة.")
+                                    if (email.trim() != SupabaseRuntime.store.email().orEmpty()) {
+                                        throw IllegalStateException("تغيير البريد الإلكتروني يحتاج إلى تأكيد منفصل، ولم يتم حفظ التغيير.")
+                                    }
+                                    val values = mapOf(
+                                        "name" to clinicName.trim(),
+                                        "doctor_name" to doctorName.trim(),
+                                        "specialty" to specialization.trim(),
+                                        "phone" to phone.trim(),
+                                        "address" to address.trim(),
+                                        "price" to parsedPrice,
+                                        "latitude" to latitude,
+                                        "longitude" to longitude
+                                    )
+                                    SupabaseDataRepository.update("clinics", mapOf("id" to "eq." + id), values)
+                                    SupabaseDataRepository.updateProfile(
+                                        SupabaseRuntime.store.userId() ?: error("سجّل الدخول مرة أخرى."),
+                                        doctorName.trim(), phone.trim()
+                                    )
+                                    val settings = mapOf(
+                                        "is_open" to isOpen,
+                                        "average_visit_minutes" to parsedDuration
+                                    )
+                                    if (SupabaseDataRepository.clinicSettings(id) == null) {
+                                        SupabaseDataRepository.insert("clinic_settings", settings + ("clinic_id" to id))
+                                    } else {
+                                        SupabaseDataRepository.updateClinicSettings(id, settings)
+                                    }
+                                    val message = if (imageUri != null)
+                                        "تم حفظ إعدادات العيادة. الصورة لم تُرفع لأن Storage لم يتم إعداده بعد."
+                                    else "تم حفظ إعدادات العيادة بنجاح."
+                                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                                    onSaved()
+                                } catch (error: Exception) {
+                                    saveError = error.message ?: "تعذر حفظ الإعدادات."
+                                } finally {
+                                    saving = false
+                                }
+                            }
+                        } else {
+                            saveError = when {
+                                specialization !in specialties -> "اختر التخصص الطبي من القائمة."
+                                !emailValid -> "البريد الإلكتروني غير صحيح أو تغييره يحتاج تأكيداً منفصلاً."
+                                !locationValid -> "إحداثيات الموقع غير صحيحة."
+                                else -> "راجع الحقول المحددة بالأحمر ثم حاول مرة أخرى."
+                            }
                         }
                     },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).height(50.dp),
                     shape = RoundedCornerShape(12.dp),
+                    enabled = loaded && clinicId != null && !saving,
                     colors = ButtonDefaults.buttonColors(containerColor = SettingsPrimary)
                 ) {
-                    Text("حفظ التعديلات", fontWeight = FontWeight.SemiBold)
+                    Text(if (saving) "جارٍ الحفظ..." else "حفظ التعديلات", fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -202,6 +264,7 @@ private fun ClinicSettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            saveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
