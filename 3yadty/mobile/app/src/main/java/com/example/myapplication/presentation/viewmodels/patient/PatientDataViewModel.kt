@@ -14,7 +14,8 @@ class PatientDataViewModel(
     private val bookings: BookingRepository = PatientRepositories.bookings,
     private val favorites: FavoritesRepository = PatientRepositories.favorites,
     private val reviews: ReviewsRepository = PatientRepositories.reviews,
-    private val profile: ProfileRepository = PatientRepositories.profile
+    private val profile: ProfileRepository = PatientRepositories.profile,
+    private val refreshAllData: suspend () -> Unit = SupabasePatientStore::refreshAll
 ) : ViewModel() {
     val clinicItems get() = clinics.items
     val bookingItems get() = bookings.items
@@ -31,7 +32,7 @@ class PatientDataViewModel(
     var reviewError by mutableStateOf<String?>(null)
         private set
 
-    init { action { SupabasePatientStore.refreshAll() } }
+    init { action { refreshAllData() } }
 
     private fun action(block: suspend () -> Unit) {
         if (loading) return
@@ -45,7 +46,7 @@ class PatientDataViewModel(
         }
     }
 
-    fun refresh() = action { SupabasePatientStore.refreshAll() }
+    fun refresh() = action { refreshAllData() }
     fun toggleFavorite(id: Int) = action { favorites.toggle(id) }
     fun removeFavorite(id: Int) = action { favorites.remove(id) }
     fun cancelBooking(reference: String) = action { bookings.cancel(reference) }

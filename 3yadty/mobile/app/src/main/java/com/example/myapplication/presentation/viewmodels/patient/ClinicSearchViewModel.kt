@@ -8,6 +8,7 @@ import com.example.myapplication.data.repository.SupabasePatientStore
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import com.example.myapplication.domain.models.ClinicSummary
+import com.example.myapplication.domain.repository.ClinicRepository
 
 data class ClinicFilters(
     val specialty: String = "الكل",
@@ -20,7 +21,10 @@ data class ClinicFilters(
     val sort: String = "الأقرب مسافة"
 )
 
-class ClinicSearchViewModel : ViewModel() {
+class ClinicSearchViewModel(
+    private val clinics: ClinicRepository = PatientRepositories.clinics,
+    private val refreshClinicsData: suspend () -> Unit = SupabasePatientStore::refreshClinics
+) : ViewModel() {
     var loading by mutableStateOf(true)
         private set
     var error by mutableStateOf<String?>(null)
@@ -29,7 +33,7 @@ class ClinicSearchViewModel : ViewModel() {
     init {
         viewModelScope.launch {
             try {
-                SupabasePatientStore.refreshClinics()
+                refreshClinicsData()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -44,7 +48,7 @@ class ClinicSearchViewModel : ViewModel() {
     val specialties = listOf("الكل", "أمراض جلدية", "طب الأسنان", "طب الأطفال", "أمراض القلب", "الباطنة", "العظام")
 
     fun results(f: ClinicFilters = filters): List<ClinicSummary> {
-        val matches = PatientRepositories.clinics.items.filter {
+        val matches = clinics.items.filter {
             (f.specialty == "الكل" || it.specialty == f.specialty) &&
             listOf(it.name, it.doctor, it.specialty, it.area).any { text -> text.contains(query.trim(), true) } &&
             it.price <= f.maxPrice && (it.distance.isNaN() || it.distance <= f.maxDistance) &&

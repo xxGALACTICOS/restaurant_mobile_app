@@ -6,10 +6,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.myapplication.data.repository.SupabasePatientStore
 import com.example.myapplication.domain.models.ClinicSummary
+import com.example.myapplication.domain.repository.ClinicRepository
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 
-class PatientHomeViewModel : ViewModel() {
+class PatientHomeViewModel(
+    private val clinics: ClinicRepository = PatientRepositories.clinics,
+    private val refreshClinicsData: suspend () -> Unit = SupabasePatientStore::refreshClinics
+) : ViewModel() {
     var loading by mutableStateOf(true)
         private set
     var error by mutableStateOf<String?>(null)
@@ -18,7 +22,7 @@ class PatientHomeViewModel : ViewModel() {
     init {
         viewModelScope.launch {
             try {
-                SupabasePatientStore.refreshClinics()
+                refreshClinicsData()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -31,9 +35,8 @@ class PatientHomeViewModel : ViewModel() {
     var query by mutableStateOf("")
     var specialty by mutableStateOf("الكل")
     val specialties = listOf("الكل", "الباطنة", "طب الأسنان", "طب الأطفال", "العظام", "أمراض جلدية")
-    private val clinics get() = PatientRepositories.clinics.items
     val filteredClinics: List<ClinicSummary>
-        get() = clinics.filter {
+        get() = clinics.items.filter {
             (specialty == "الكل" || it.specialty == specialty) &&
                 (it.name.contains(query.trim(), true) || it.doctor.contains(query.trim(), true) ||
                     it.specialty.contains(query.trim(), true) || it.area.contains(query.trim(), true))
