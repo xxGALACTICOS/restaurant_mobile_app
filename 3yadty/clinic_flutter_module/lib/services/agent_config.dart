@@ -115,6 +115,9 @@ class AgentConfig {
     final token = bearerToken?.trim();
     if (token != null && token.isNotEmpty) {
       headers['Authorization'] = 'Bearer $token';
+      if (role != AgentRole.patient) {
+        headers['X-Agent-Role'] = role.apiValue;
+      }
     } else {
       headers['X-Dev-User-Id'] = userId;
       headers['X-Dev-Role'] = role.apiValue;

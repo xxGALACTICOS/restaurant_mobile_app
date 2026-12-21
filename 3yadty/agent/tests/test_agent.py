@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -131,7 +132,12 @@ class FakeSupabaseClient:
         return FakeSupabaseQuery(self.tables, name)
 
 
+def _today_iso() -> str:
+    return datetime.now(timezone.utc).date().isoformat()
+
+
 def _sample_supabase() -> FakeSupabaseClient:
+    today = _today_iso()
     return FakeSupabaseClient(
         {
             "profiles": [
@@ -266,7 +272,7 @@ def _sample_supabase() -> FakeSupabaseClient:
                     "clinic_patient_id": "cp-1",
                     "patient_name": "Bassam sherif",
                     "phone": "01013671031",
-                    "appointment_date": "2026-12-20",
+                    "appointment_date": today,
                     "period_id": "evening",
                     "scheduled_time": "14:00:00",
                     "queue_number": 1,
@@ -287,7 +293,7 @@ def _sample_supabase() -> FakeSupabaseClient:
                     "clinic_patient_id": "cp-2",
                     "patient_name": "محمد صلاح",
                     "phone": "01101780575",
-                    "appointment_date": "2026-12-20",
+                    "appointment_date": today,
                     "period_id": "night",
                     "scheduled_time": "18:30:00",
                     "queue_number": 2,
@@ -308,7 +314,7 @@ def _sample_supabase() -> FakeSupabaseClient:
                     "clinic_patient_id": "cp-1",
                     "patient_name": "Bassam sherif",
                     "phone": "01013671031",
-                    "appointment_date": "2026-12-20",
+                    "appointment_date": today,
                     "period_id": "night",
                     "scheduled_time": "18:30:00",
                     "queue_number": 3,
@@ -329,7 +335,7 @@ def _sample_supabase() -> FakeSupabaseClient:
                     "clinic_patient_id": "cp-other",
                     "patient_name": "عمر",
                     "phone": "01999999999",
-                    "appointment_date": "2026-12-20",
+                    "appointment_date": today,
                     "period_id": "evening",
                     "scheduled_time": "14:00:00",
                     "queue_number": 1,
@@ -383,7 +389,7 @@ def _sample_supabase() -> FakeSupabaseClient:
                     "type": "income",
                     "amount": 350.0,
                     "category": "consultation",
-                    "transaction_date": "2026-12-20",
+                    "transaction_date": today,
                     "payment_method": "cash",
                     "description": "كشف باطنة",
                     "notes": "",
@@ -479,7 +485,7 @@ class TestDirectoryAndPatientTools(unittest.TestCase):
         self.assertTrue(revs["ok"])
         self.assertEqual(revs["count"], 1)
 
-        avail = tools["get_clinic_availability"](clinic_id=1, date="2026-12-20")
+        avail = tools["get_clinic_availability"](clinic_id=1, date=_today_iso())
         self.assertTrue(avail["ok"])
         self.assertEqual(avail["booked_count"], 3)
         self.assertEqual(avail["active_queue_count"], 2)
@@ -534,7 +540,7 @@ class TestDirectoryAndPatientTools(unittest.TestCase):
         # Create booking on open clinic with Arabic period alias
         created = tools["create_my_appointment"](
             clinic_id=1,
-            date="2026-12-20",
+            date=_today_iso(),
             period_id="الفترة الليلية",
             notes="كشف متابعة",
         )
@@ -646,7 +652,7 @@ class TestDoctorClinicAndNurseTools(unittest.TestCase):
         created = tools["create_manual_appointment"](
             patient_name="سارة علي",
             phone="01001234567",
-            date="2026-12-20",
+            date=_today_iso(),
             period_id="night",
             notes="حالة عاجلة",
         )
@@ -731,7 +737,7 @@ class TestDoctorClinicAndNurseTools(unittest.TestCase):
             amount=100.0,
             category="supplies",
             payment_method="cash",
-            transaction_date="2026-12-20",
+            transaction_date=_today_iso(),
             description="مستلزمات طبية",
         )
         self.assertTrue(tx_rec["ok"])
@@ -994,6 +1000,35 @@ class TestFastAPIServer(unittest.TestCase):
             self.assertEqual(msgs[1]["tool_calls"], [{"name": "list_clinics"}])
             self.assertTrue(repo.delete_conversation(user, sid))
             self.assertIsNone(repo.get_messages(user, sid))
+
+    def test_privileged_supabase_key_preserves_server_postgrest_auth(self) -> None:
+        from unittest.mock import patch
+        from agent.db.supabase_client import (
+            get_supabase_client,
+            is_privileged_supabase_key,
+        )
+
+        self.assertTrue(is_privileged_supabase_key("sb_secret_abc123"))
+        self.assertFalse(is_privileged_supabase_key("sb_publishable_abc123"))
+
+        fake_client = MagicMock()
+        secret_settings = Settings(
+            gemini_api_key="dummy",
+            supabase_url="https://example.supabase.co",
+            supabase_key="sb_secret_abc123",
+        )
+        with patch("agent.db.supabase_client.create_client", return_value=fake_client):
+            get_supabase_client(secret_settings, access_token="user-jwt")
+        fake_client.postgrest.auth.assert_not_called()
+
+        pub_settings = Settings(
+            gemini_api_key="dummy",
+            supabase_url="https://example.supabase.co",
+            supabase_key="sb_publishable_abc123",
+        )
+        with patch("agent.db.supabase_client.create_client", return_value=fake_client):
+            get_supabase_client(pub_settings, access_token="user-jwt")
+        fake_client.postgrest.auth.assert_called_once_with("user-jwt")
 
 
 if __name__ == "__main__":

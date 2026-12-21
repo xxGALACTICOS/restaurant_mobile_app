@@ -30,7 +30,7 @@ class ClinicFlutterApp extends StatelessWidget {
       case '/ai-assistant':
         final config = arguments is AgentConfig
             ? arguments
-            : AgentConfig.fromRouteUri(uri, defaultRole: AgentRole.doctor);
+            : AgentConfig.fromRouteUri(uri, defaultRole: AgentRole.clinic);
         return ClinicAiAssistantScreen(config: config);
       case '/patient-ai-assistant':
         final config = arguments is AgentConfig

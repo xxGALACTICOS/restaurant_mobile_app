@@ -1,7 +1,6 @@
 package com.example.myapplication.presentation.screens.clinic
 
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -32,6 +31,7 @@ import com.example.myapplication.presentation.screens.auth.LoginActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.example.myapplication.presentation.navigation.AgentFlutterLauncher
 import com.example.myapplication.ui.theme.MyApplicationTheme
 import io.flutter.embedding.android.FlutterActivity
 
@@ -53,12 +53,14 @@ class ClinicMoreActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             MyApplicationTheme {
+                var clinicId by remember { mutableStateOf<Long?>(null) }
                 var clinicName by remember { mutableStateOf("العيادة") }
                 var doctorName by remember { mutableStateOf("الطبيب") }
                 var specialization by remember { mutableStateOf("") }
                 LaunchedEffect(Unit) {
                     runCatching {
                         val id = SupabaseDataRepository.currentClinicId()
+                        clinicId = id
                         val clinic = SupabaseDataRepository.clinic(id)
                         clinicName = clinic?.get("name")?.toString().orEmpty().ifBlank { "العيادة" }
                         doctorName = clinic?.get("doctor_name")?.toString().orEmpty().ifBlank { "الطبيب" }
@@ -80,26 +82,14 @@ class ClinicMoreActivity : ComponentActivity() {
                                 FlutterActivity.NewEngineIntentBuilder(ClinicAnalyticsFlutterActivity::class.java).initialRoute("/analytics").build(this)
                             )
                             "المساعد الذكي للعيادة" -> lifecycleScope.launch {
-                                runCatching {
+                                val resolvedClinicId = runCatching {
                                     SupabaseRuntime.refreshSessionIfNeeded()
-                                    val token = SupabaseRuntime.store.accessToken().orEmpty()
-                                    val userId = SupabaseRuntime.store.userId().orEmpty()
-                                    val clinicId = SupabaseDataRepository.currentClinicId()
-                                    require(token.isNotBlank() && userId.isNotBlank() && clinicId > 0) {
-                                        "سجّل الدخول بحساب العيادة مرة أخرى."
-                                    }
-                                    val route = Uri.Builder()
-                                        .path("/ai-assistant")
-                                        .appendQueryParameter("role", "doctor")
-                                        .appendQueryParameter("userId", userId)
-                                        .appendQueryParameter("clinicId", clinicId.toString())
-                                        .appendQueryParameter("token", token)
-                                        .appendQueryParameter("baseUrl", "http://127.0.0.1:8000")
-                                        .build().toString()
-                                    startActivity(FlutterActivity.withNewEngine().initialRoute(route).build(this@ClinicMoreActivity))
-                                }.onFailure {
-                                    Toast.makeText(this@ClinicMoreActivity, it.message ?: "تعذر فتح المساعد.", Toast.LENGTH_LONG).show()
-                                }
+                                    clinicId ?: SupabaseDataRepository.currentClinicId()
+                                }.getOrElse { clinicId }
+                                AgentFlutterLauncher.launchClinicAssistant(
+                                    this@ClinicMoreActivity,
+                                    clinicId = resolvedClinicId
+                                )
                             }
                             "تقييمات العيادة" -> startActivity(Intent(this, ClinicReviewsActivity::class.java))
                             "الإعدادات" -> startActivity(Intent(this, ClinicSettingsActivity::class.java))

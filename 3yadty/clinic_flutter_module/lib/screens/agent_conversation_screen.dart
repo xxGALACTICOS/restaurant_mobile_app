@@ -6,6 +6,7 @@ import '../navigation/clinic_navigation.dart';
 import '../services/agent_chat_service.dart';
 import '../services/agent_config.dart';
 import '../theme/clinic_theme.dart';
+import '../widgets/markdown_message_text.dart';
 
 class ConversationMessage {
   const ConversationMessage({
@@ -841,14 +842,28 @@ class StreamingMessageBubble extends StatelessWidget {
               const SizedBox(height: 8),
             ],
             if (message.text.isNotEmpty)
-              SelectableText(
-                message.text,
-                style: TextStyle(
-                  color: message.isError ? ClinicTheme.error : ClinicTheme.text,
-                  fontSize: 13,
-                  height: 1.55,
-                ),
-              ),
+              message.isUser
+                  ? SelectableText(
+                      message.text,
+                      style: TextStyle(
+                        color: message.isError
+                            ? ClinicTheme.error
+                            : ClinicTheme.text,
+                        fontSize: 13,
+                        height: 1.55,
+                      ),
+                    )
+                  : MarkdownMessageText(
+                      data: message.text,
+                      isStreaming: message.isStreaming,
+                      baseStyle: TextStyle(
+                        color: message.isError
+                            ? ClinicTheme.error
+                            : ClinicTheme.text,
+                        fontSize: 13,
+                        height: 1.55,
+                      ),
+                    ),
             if (message.isStreaming) ...[
               if (message.text.isNotEmpty) const SizedBox(height: 6),
               const Row(

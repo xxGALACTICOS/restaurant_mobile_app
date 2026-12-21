@@ -30,6 +30,8 @@ class ClinicDashboardViewModel(
     private val financeSource: ClinicFinanceSource = DefaultClinicFinanceSource,
     private val clinicInfoSource: ClinicInfoSource = DefaultClinicInfoSource
 ) : ViewModel() {
+    var clinicId by mutableStateOf<Long?>(null)
+        private set
     var clinicName by mutableStateOf("العيادة")
         private set
     var doctorName by mutableStateOf("الطبيب")
@@ -48,6 +50,8 @@ class ClinicDashboardViewModel(
                 appointmentsSource.refresh()
                 val clinic = clinicInfoSource.loadClinic()
                     ?: throw IllegalStateException("لم يتم العثور على بيانات العيادة.")
+                clinicId = (clinic["id"] as? Number)?.toLong()
+                    ?: clinic["id"]?.toString()?.toLongOrNull()
                 clinicName = clinic["name"]?.toString().orEmpty().ifBlank { "العيادة" }
                 doctorName = clinic["doctor_name"]?.toString().orEmpty().ifBlank { "الطبيب" }
                 specialization = clinic["specialty"]?.toString().orEmpty()

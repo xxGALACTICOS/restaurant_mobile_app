@@ -12,7 +12,7 @@ class ClinicAiAssistantScreen extends StatefulWidget {
   const ClinicAiAssistantScreen({
     super.key,
     this.config = const AgentConfig(
-      role: AgentRole.doctor,
+      role: AgentRole.clinic,
       userId: AgentConfig.defaultDoctorUserId,
       clinicId: AgentConfig.defaultClinicId,
     ),

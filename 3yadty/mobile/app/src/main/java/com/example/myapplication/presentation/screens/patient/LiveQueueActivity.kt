@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import com.example.myapplication.data.repository.*
 import com.example.myapplication.domain.models.PatientBooking
 import com.example.myapplication.presentation.components.*
+import com.example.myapplication.presentation.navigation.AgentFlutterLauncher
 import com.example.myapplication.ui.theme.*
 
 class LiveQueueActivity : ComponentActivity() {
@@ -46,8 +47,7 @@ class LiveQueueActivity : ComponentActivity() {
                         else -> null
                     }
                     if (index == 3) {
-                        startActivity(io.flutter.embedding.android.FlutterActivity.withNewEngine()
-                            .initialRoute("/patient-ai-assistant").build(this))
+                        AgentFlutterLauncher.launchPatientAssistant(this)
                     } else if (target != null) {
                         startActivity(Intent(this, target).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
                         finish()

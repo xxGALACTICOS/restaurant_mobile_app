@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.example.myapplication.presentation.components.*
+import com.example.myapplication.presentation.navigation.AgentFlutterLauncher
 import com.example.myapplication.presentation.screens.auth.LoginActivity
 import com.example.myapplication.presentation.screens.auth.ForgotPasswordActivity
 import com.example.myapplication.ui.theme.*
@@ -33,6 +34,10 @@ class PatientProfileActivity : ComponentActivity() {
         setContent {
             MyApplicationTheme {
                 PatientProfileScreen(onBack = { finish() }, onOpen = { label ->
+                    if (label == "المساعد") {
+                        AgentFlutterLauncher.launchPatientAssistant(this)
+                        return@PatientProfileScreen
+                    }
                     val target = when (label) {
                         "المعلومات الشخصية" -> EditPatientProfileActivity::class.java
                         "حجوزاتي" -> MyAppointmentsActivity::class.java

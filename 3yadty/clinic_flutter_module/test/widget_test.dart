@@ -6,6 +6,7 @@ import 'package:clinic_flutter_module/screens/clinic_ai_assistant_screen.dart';
 import 'package:clinic_flutter_module/screens/patient_ai_assistant_screen.dart';
 import 'package:clinic_flutter_module/services/agent_chat_service.dart';
 import 'package:clinic_flutter_module/services/agent_config.dart';
+import 'package:clinic_flutter_module/widgets/markdown_message_text.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -127,6 +128,14 @@ void main() {
     expect(cfg.clinicId, 3);
     expect(cfg.baseUrl, 'http://192.168.1.5:8000');
     expect(cfg.buildHeaders()['Authorization'], 'Bearer jwt-123');
+    expect(cfg.buildHeaders()['X-Agent-Role'], 'doctor');
+
+    final patientJwtCfg = AgentConfig.forRole(
+      AgentRole.patient,
+      bearerToken: 'jwt-pat',
+    );
+    expect(patientJwtCfg.buildHeaders()['Authorization'], 'Bearer jwt-pat');
+    expect(patientJwtCfg.buildHeaders().containsKey('X-Agent-Role'), isFalse);
 
     final devCfg = AgentConfig.forRole(AgentRole.doctor, clinicId: 1);
     final devHeaders = devCfg.buildHeaders(accept: 'application/json');
@@ -322,7 +331,14 @@ void main() {
         MaterialApp(
           home: Directionality(
             textDirection: TextDirection.rtl,
-            child: ClinicAiAssistantScreen(client: fakeClient),
+            child: ClinicAiAssistantScreen(
+              config: const AgentConfig(
+                role: AgentRole.doctor,
+                userId: AgentConfig.defaultDoctorUserId,
+                clinicId: AgentConfig.defaultClinicId,
+              ),
+              client: fakeClient,
+            ),
           ),
         ),
       );
@@ -341,4 +357,72 @@ void main() {
       expect(find.text('ملخص العيادة اليوم'), findsWidgets);
     },
   );
+
+  testWidgets('MarkdownMessageText renders bold, lists, headings, code, and tables without raw markers', (
+    tester,
+  ) async {
+    const md = '''
+### العيادات المتاحة
+* **عيادة الإخلاص** — التخصص: *الباطنة*
+* السعر: `350 ج.م`
+
+1. احجز موعدك الآن
+2. تابع دورك المباشر
+
+| العيادة | السعر |
+| --- | --- |
+| الإخلاص | 350 |
+''';
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Directionality(
+          textDirection: TextDirection.rtl,
+          child: Scaffold(
+            body: SingleChildScrollView(
+              child: MarkdownMessageText(
+                data: md,
+                baseStyle: TextStyle(fontSize: 13, color: Colors.black),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Headings, bold text, list items, code, and table cells render cleanly
+    expect(find.text('العيادات المتاحة'), findsOneWidget);
+    expect(find.text('عيادة الإخلاص — التخصص: الباطنة'), findsOneWidget);
+    expect(find.text('السعر: 350 ج.م'), findsOneWidget);
+    expect(find.text('احجز موعدك الآن'), findsOneWidget);
+    expect(find.text('1.'), findsOneWidget);
+    expect(find.text('الإخلاص'), findsOneWidget);
+    expect(find.text('350'), findsOneWidget);
+
+    // Raw markdown syntax must not leak into rendered text
+    expect(find.textContaining('**'), findsNothing);
+    expect(find.textContaining('###'), findsNothing);
+    expect(find.textContaining('`'), findsNothing);
+
+    // Verify bold span actually has FontWeight.w700
+    final spans = parseMarkdownInline(
+      'مرحباً **دكتور أحمد** في `3yadty`',
+      baseStyle: const TextStyle(fontSize: 13),
+    );
+    final boldSpan = spans
+        .whereType<TextSpan>()
+        .firstWhere((s) => s.style?.fontWeight == FontWeight.w700);
+    expect(boldSpan.toPlainText(), 'دكتور أحمد');
+
+    // Verify streaming unclosed bold does not leak raw **
+    final streamingSpans = parseMarkdownInline(
+      'موعدك في **عيادة الإخلاص',
+      baseStyle: const TextStyle(fontSize: 13),
+      isStreaming: true,
+    );
+    final plainStreaming = TextSpan(children: streamingSpans).toPlainText();
+    expect(plainStreaming, 'موعدك في عيادة الإخلاص');
+    expect(plainStreaming.contains('**'), isFalse);
+  });
 }

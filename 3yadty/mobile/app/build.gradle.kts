@@ -23,6 +23,10 @@ val supabasePublishableKey = providers.gradleProperty("SUPABASE_PUBLISHABLE_KEY"
     .orElse(providers.environmentVariable("SUPABASE_PUBLISHABLE_KEY"))
     .orElse(localConfig.getProperty("supabase.publishableKey") ?: "")
 
+val agentApiUrl = providers.gradleProperty("AGENT_API_URL")
+    .orElse(providers.environmentVariable("AGENT_API_URL"))
+    .orElse(localConfig.getProperty("agent.apiUrl") ?: "http://10.0.2.2:8000")
+
 android {
     namespace = "com.example.myapplication"
 
@@ -53,11 +57,13 @@ android {
         debug {
             buildConfigField("String", "SUPABASE_URL", "\"${supabaseUrl.get()}\"")
             buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"${supabasePublishableKey.get()}\"")
+            buildConfigField("String", "AGENT_API_URL", "\"${agentApiUrl.get()}\"")
         }
 
         release {
             buildConfigField("String", "SUPABASE_URL", "\"${supabaseUrl.get()}\"")
             buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"${supabasePublishableKey.get()}\"")
+            buildConfigField("String", "AGENT_API_URL", "\"${agentApiUrl.get()}\"")
 
             optimization {
                 enable = true

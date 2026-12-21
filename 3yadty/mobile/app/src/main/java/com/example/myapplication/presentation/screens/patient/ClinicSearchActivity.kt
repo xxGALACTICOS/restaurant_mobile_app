@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.myapplication.presentation.components.*
+import com.example.myapplication.presentation.navigation.AgentFlutterLauncher
 import com.example.myapplication.presentation.viewmodels.patient.*
 import com.example.myapplication.domain.models.ClinicSummary
 import com.example.myapplication.ui.theme.*
@@ -42,8 +43,7 @@ class ClinicSearchActivity : ComponentActivity() {
                     when {
                         it == "حسابي" -> startActivity(Intent(this, PatientProfileActivity::class.java))
                         it == "حجوزاتي" -> startActivity(Intent(this, MyAppointmentsActivity::class.java))
-                        it == "المساعد" -> startActivity(io.flutter.embedding.android.FlutterActivity.withNewEngine()
-                            .initialRoute("/patient-ai-assistant").build(this))
+                        it == "المساعد" -> AgentFlutterLauncher.launchPatientAssistant(this)
                         clinic != null -> startActivity(Intent(this, ClinicDetailsActivity::class.java).putExtra("clinic_id", clinic.id))
                         else -> Toast.makeText(this, "تعذر فتح الوجهة المطلوبة.", Toast.LENGTH_SHORT).show()
                     }
