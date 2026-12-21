@@ -16,7 +16,8 @@ data class ClinicFinancialTransaction(
     val paymentMethod: String,
     val description: String = "",
     val notes: String = "",
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val appointmentId: String? = null
 )
 
 object ClinicFinanceMockRepository {
@@ -25,6 +26,7 @@ object ClinicFinanceMockRepository {
     suspend fun refreshFromSupabase() {
         val clinicId = SupabaseDataRepository.currentClinicId()
         val rows = SupabaseDataRepository.transactions(clinicId)
+        val appointmentRows = SupabaseDataRepository.appointmentsForClinic(clinicId)
         val mapped = rows.map { row ->
             val kind = row["type"]?.toString().orEmpty().lowercase()
             ClinicFinancialTransaction(
@@ -35,11 +37,39 @@ object ClinicFinanceMockRepository {
                 date = row["transaction_date"]?.toString().orEmpty(),
                 paymentMethod = row["payment_method"]?.toString().orEmpty(),
                 description = row["description"]?.toString().orEmpty(),
-                notes = row["notes"]?.toString().orEmpty()
+                notes = row["notes"]?.toString().orEmpty(),
+                appointmentId = row["appointment_id"]?.toString()
             )
         }
+
+        // Completed appointments contribute their recorded visit price unless a
+        // financial transaction is already linked to that appointment.
+        val alreadyRecordedAppointmentIds = mapped.mapNotNull { it.appointmentId }.toSet()
+        val completedVisitIncome = appointmentRows.mapNotNull { appointment ->
+            val appointmentId = appointment["id"]?.toString() ?: return@mapNotNull null
+            if (appointmentId in alreadyRecordedAppointmentIds ||
+                appointment["status"]?.toString()?.equals("completed", ignoreCase = true) != true
+            ) return@mapNotNull null
+
+            val amount = (appointment["visit_price"] as? Number)?.toDouble()
+                ?: appointment["visit_price"]?.toString()?.toDoubleOrNull()
+                ?: 0.0
+            if (amount <= 0.0) return@mapNotNull null
+
+            ClinicFinancialTransaction(
+                transactionId = "appointment-$appointmentId",
+                type = FinanceTransactionType.INCOME,
+                amount = amount,
+                category = "كشف",
+                date = appointment["appointment_date"]?.toString().orEmpty(),
+                paymentMethod = "غير محدد",
+                description = "إيراد كشف - " + appointment["patient_name"]?.toString().orEmpty(),
+                appointmentId = appointmentId
+            )
+        }
+
         transactions.clear()
-        transactions.addAll(mapped.sortedByDescending { it.date })
+        transactions.addAll((mapped + completedVisitIncome).sortedByDescending { it.date })
     }
 
     suspend fun addTransactionRemote(transaction: ClinicFinancialTransaction) {
