@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+
+# Virtual environments
+.venv/
+venv/
+
+# Environment variables & service account credentials (contain secrets)
+.env
+.env.local
+.env.*.local
+firebase.json
+.data/

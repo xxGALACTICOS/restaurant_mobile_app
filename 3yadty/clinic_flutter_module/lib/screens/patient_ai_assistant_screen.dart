@@ -1,10 +1,27 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../navigation/clinic_navigation.dart';
+import '../services/agent_chat_service.dart';
+import '../services/agent_config.dart';
 import '../theme/clinic_theme.dart';
+import 'agent_conversation_screen.dart';
 
 class PatientAiAssistantScreen extends StatefulWidget {
-  const PatientAiAssistantScreen({super.key});
+  const PatientAiAssistantScreen({
+    super.key,
+    this.config = const AgentConfig(
+      role: AgentRole.patient,
+      userId: AgentConfig.defaultPatientUserId,
+    ),
+    this.client,
+    this.autoLoadHistory = true,
+  });
+
+  final AgentConfig config;
+  final AgentChatClient? client;
+  final bool autoLoadHistory;
 
   @override
   State<PatientAiAssistantScreen> createState() =>
@@ -13,56 +30,275 @@ class PatientAiAssistantScreen extends StatefulWidget {
 
 class _PatientAiAssistantScreenState extends State<PatientAiAssistantScreen> {
   final TextEditingController _messageController = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
 
-  final List<_ChatMessage> _messages = [
-    const _ChatMessage(
+  late final AgentChatClient _client;
+  final List<ConversationMessage> _messages = [
+    const ConversationMessage(
+      id: 'welcome',
       text:
-          'أهلاً بيك! أنا مساعدك الصحي في عيادتي. أقدر أساعدك تلاقي عيادة، تجهز حجز، أو تتابع دورك ومواعيدك.',
+          'أهلاً بيك! أنا مساعدك الذكي في عيادتي. اسألني عن العيادات، التقييمات، حجز موعد، متابعة دورك، أو مفضلاتك.',
       isUser: false,
     ),
   ];
 
-  String _actionMessage = '';
+  List<SavedConversation> _savedSessions = const [];
+  StreamSubscription<AgentStreamEvent>? _activeStream;
+  String? _sessionId;
+  bool _isStreaming = false;
+  bool _isLoadingHistory = false;
+  int _messageSeq = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _client = widget.client ?? HttpAgentChatClient();
+    if (widget.autoLoadHistory) {
+      unawaited(_loadSavedHistory(restoreLatest: true));
+    }
+  }
 
   @override
   void dispose() {
+    _activeStream?.cancel();
     _messageController.dispose();
+    _scrollController.dispose();
     super.dispose();
+  }
+
+  String _nextId() => 'p_msg_${++_messageSeq}';
+
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scrollController.hasClients) return;
+      _scrollController.animateTo(
+        _scrollController.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOut,
+      );
+    });
+  }
+
+  Future<void> _loadSavedHistory({required bool restoreLatest}) async {
+    if (!mounted) return;
+    setState(() => _isLoadingHistory = true);
+    try {
+      final sessions = await _client.listSessions(config: widget.config);
+      if (!mounted) return;
+      setState(() => _savedSessions = sessions);
+
+      if (restoreLatest && sessions.isNotEmpty && _sessionId == null) {
+        final latest = sessions.first;
+        if (latest.messageCount > 0) {
+          await _selectSavedConversation(latest);
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _isLoadingHistory = false);
+    }
+  }
+
+  Future<void> _selectSavedConversation(SavedConversation conversation) async {
+    await _activeStream?.cancel();
+    _activeStream = null;
+    if (!mounted) return;
+
+    setState(() => _isLoadingHistory = true);
+    try {
+      final saved = await _client.getSessionMessages(
+        sessionId: conversation.sessionId,
+        config: widget.config,
+      );
+      if (!mounted) return;
+      setState(() {
+        _isStreaming = false;
+        _sessionId = conversation.sessionId;
+        _messages.removeRange(1, _messages.length);
+        _messages.addAll(saved.map(ConversationMessage.fromSaved));
+      });
+      _scrollToBottom();
+    } finally {
+      if (mounted) setState(() => _isLoadingHistory = false);
+    }
+  }
+
+  Future<void> _deleteSavedConversation(SavedConversation conversation) async {
+    await _client.resetSession(
+      sessionId: conversation.sessionId,
+      config: widget.config,
+    );
+    if (!mounted) return;
+    final wasActive = _sessionId == conversation.sessionId;
+    setState(() {
+      _savedSessions = _savedSessions
+          .where((s) => s.sessionId != conversation.sessionId)
+          .toList();
+      if (wasActive) {
+        _sessionId = null;
+        _messages.removeRange(1, _messages.length);
+      }
+    });
+  }
+
+  Future<void> _openHistorySheet() async {
+    final sessions = await _client.listSessions(config: widget.config);
+    if (!mounted) return;
+    setState(() => _savedSessions = sessions);
+    await showConversationHistorySheet(
+      context: context,
+      conversations: _savedSessions,
+      activeSessionId: _sessionId,
+      onSelect: (conv) => unawaited(_selectSavedConversation(conv)),
+      onDelete: (conv) => unawaited(_deleteSavedConversation(conv)),
+      onStartNew: () => unawaited(_startNewChat()),
+    );
+  }
+
+  void _stopStreaming() {
+    _activeStream?.cancel();
+    _activeStream = null;
+    if (!mounted) return;
+    setState(() {
+      _isStreaming = false;
+      if (_messages.isNotEmpty && _messages.last.isStreaming) {
+        final last = _messages.last;
+        _messages[_messages.length - 1] = last.copyWith(
+          isStreaming: false,
+          text: last.text.isEmpty ? 'تم إيقاف الرد.' : last.text,
+        );
+      }
+    });
+  }
+
+  Future<void> _startNewChat() async {
+    await _activeStream?.cancel();
+    _activeStream = null;
+    if (!mounted) return;
+    setState(() {
+      _isStreaming = false;
+      _sessionId = null;
+      _messages.removeRange(1, _messages.length);
+    });
   }
 
   void _sendMessage([String? suggestedMessage]) {
     final message = (suggestedMessage ?? _messageController.text).trim();
-    if (message.isEmpty) return;
+    if (message.isEmpty || _isStreaming) return;
 
-    final reply = _getMockReply(message);
-
+    final assistantId = _nextId();
     setState(() {
-      _messages.add(_ChatMessage(text: message, isUser: true));
-      _messages.add(_ChatMessage(text: reply, isUser: false));
       _messageController.clear();
-      _actionMessage = '';
+      _isStreaming = true;
+      _messages.add(
+        ConversationMessage(id: _nextId(), text: message, isUser: true),
+      );
+      _messages.add(
+        ConversationMessage(
+          id: assistantId,
+          text: '',
+          isUser: false,
+          isStreaming: true,
+        ),
+      );
     });
+    _scrollToBottom();
+
+    _activeStream = _client
+        .streamChat(
+          message: message,
+          sessionId: _sessionId,
+          config: widget.config,
+        )
+        .listen(
+          (event) {
+            if (!mounted) return;
+            _handleEvent(assistantId, event);
+          },
+          onError: (Object error) {
+            if (!mounted) return;
+            _updateAssistant(
+              assistantId,
+              (msg) => msg.copyWith(
+                text: msg.text.isEmpty
+                    ? 'حدث خطأ في الاتصال: $error'
+                    : msg.text,
+                isStreaming: false,
+                isError: msg.text.isEmpty,
+              ),
+            );
+            setState(() => _isStreaming = false);
+          },
+          onDone: () {
+            if (!mounted) return;
+            _updateAssistant(
+              assistantId,
+              (msg) =>
+                  msg.isStreaming ? msg.copyWith(isStreaming: false) : msg,
+            );
+            setState(() {
+              _isStreaming = false;
+              _activeStream = null;
+            });
+          },
+          cancelOnError: true,
+        );
   }
 
-  String _getMockReply(String message) {
-    if (message.contains('حجز') || message.contains('احجز')) {
-      return 'أكيد. أقدر أساعدك تجهز حجز جديد. اختار التخصص والوقت المناسب من شاشة البحث عن العيادات، وبعدها راجع تفاصيل الحجز قبل التأكيد.';
+  void _handleEvent(String assistantId, AgentStreamEvent event) {
+    switch (event) {
+      case AgentSessionEvent(:final sessionId):
+        if (sessionId.isNotEmpty) _sessionId = sessionId;
+      case AgentToolCallEvent(:final name):
+        _updateAssistant(
+          assistantId,
+          (msg) => msg.copyWith(
+            toolCalls: msg.toolCalls.contains(name)
+                ? msg.toolCalls
+                : [...msg.toolCalls, name],
+          ),
+        );
+        _scrollToBottom();
+      case AgentDeltaEvent(:final text):
+        if (text.isEmpty) return;
+        _updateAssistant(
+          assistantId,
+          (msg) => msg.copyWith(text: msg.text + text),
+        );
+        _scrollToBottom();
+      case AgentDoneEvent(:final sessionId, :final reply, :final toolNames):
+        if (sessionId.isNotEmpty) _sessionId = sessionId;
+        _updateAssistant(
+          assistantId,
+          (msg) => msg.copyWith(
+            text: msg.text.isEmpty ? reply : msg.text,
+            isStreaming: false,
+            toolCalls: toolNames.isNotEmpty ? toolNames : msg.toolCalls,
+          ),
+        );
+        setState(() => _isStreaming = false);
+        _scrollToBottom();
+      case AgentErrorEvent(:final message):
+        _updateAssistant(
+          assistantId,
+          (msg) => msg.copyWith(
+            text: msg.text.isEmpty ? message : '${msg.text}\n\n⚠️ $message',
+            isStreaming: false,
+            isError: true,
+          ),
+        );
+        setState(() => _isStreaming = false);
+        _scrollToBottom();
     }
-    if (message.contains('دور') || message.contains('انتظار')) {
-      return 'تقدر تتابع دورك من قسم «حجوزاتي». هتلاقي رقم الدور ووقت الانتظار المتوقع لو عندك حجز قادم.';
-    }
-    if (message.contains('عيادة') || message.contains('دكتور') || message.contains('قريب')) {
-      return 'ممكن نبدأ بالبحث عن العيادات حسب التخصص والمنطقة. راجع بيانات العيادة ومواعيدها قبل ما تختار.';
-    }
-    if (message.contains('موعد') || message.contains('مواعيدي')) {
-      return 'مواعيدك موجودة في قسم «حجوزاتي». تقدر تراجع المواعيد القادمة والسابقة وتفاصيل كل حجز.';
-    }
-    return 'أنا هنا لمساعدتك في استخدام تطبيق عيادتي: البحث عن العيادات، تجهيز الحجوزات، ومتابعة الدور والمواعيد. جرّب أحد الاقتراحات الموجودة بالأسفل.';
   }
 
-  void _runDemoAction(String action) {
+  void _updateAssistant(
+    String id,
+    ConversationMessage Function(ConversationMessage current) transform,
+  ) {
+    final index = _messages.lastIndexWhere((m) => m.id == id);
+    if (index == -1) return;
     setState(() {
-      _actionMessage = action;
+      _messages[index] = transform(_messages[index]);
     });
   }
 
@@ -93,6 +329,16 @@ class _PatientAiAssistantScreenState extends State<PatientAiAssistantScreen> {
           ],
         ),
         actions: [
+          IconButton(
+            tooltip: 'سجل المحادثات',
+            onPressed: _isStreaming ? null : _openHistorySheet,
+            icon: const Icon(Icons.history_rounded),
+          ),
+          IconButton(
+            tooltip: 'محادثة جديدة',
+            onPressed: _isStreaming ? null : _startNewChat,
+            icon: const Icon(Icons.add_comment_outlined),
+          ),
           Container(
             margin: const EdgeInsetsDirectional.only(end: 16),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -112,67 +358,66 @@ class _PatientAiAssistantScreenState extends State<PatientAiAssistantScreen> {
       ),
       body: Column(
         children: [
+          if (_isLoadingHistory)
+            const LinearProgressIndicator(
+              minHeight: 2,
+              color: ClinicTheme.primary,
+            ),
           Expanded(
             child: ListView(
+              controller: _scrollController,
               padding: const EdgeInsets.all(16),
               children: [
                 const _AgentWelcomeCard(),
                 const SizedBox(height: 14),
-                ..._messages.map((message) => _MessageBubble(message: message)),
-                if (_actionMessage.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: ClinicTheme.successContainer,
-                      borderRadius: BorderRadius.circular(12),
+                ..._messages.map(
+                  (message) => StreamingMessageBubble(message: message),
+                ),
+                if (_messages.length <= 1) ...[
+                  const SizedBox(height: 18),
+                  const Text(
+                    'جرّب تسألني عن',
+                    style: TextStyle(
+                      fontFamily: 'Cairo',
+                      fontWeight: FontWeight.w700,
+                      fontSize: 14,
                     ),
-                    child: Text(
-                      _actionMessage,
-                      style: const TextStyle(
-                        color: ClinicTheme.success,
-                        fontSize: 13,
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      _SuggestionButton(
+                        text: 'اعرض العيادات المتاحة',
+                        onTap: () => _sendMessage(
+                          'اعرض العيادات والأطباء المتاحين وتقييماتهم وأسعار الكشف',
+                        ),
                       ),
-                    ),
+                      _SuggestionButton(
+                        text: 'عايز أحجز موعد',
+                        onTap: () =>
+                            _sendMessage('عايز أحجز موعد في عيادة متاحة'),
+                      ),
+                      _SuggestionButton(
+                        text: 'راجع مواعيدي ودوري',
+                        onTap: () =>
+                            _sendMessage('عايز أراجع مواعيدي وحالة دوري'),
+                      ),
+                      _SuggestionButton(
+                        text: 'المفضلة والإشعارات',
+                        onTap: () => _sendMessage(
+                          'اعرض عياداتي المفضلة وآخر إشعاراتي',
+                        ),
+                      ),
+                    ],
                   ),
+                  const SizedBox(height: 16),
+                  _QuickActionsCard(onPrompt: _sendMessage),
                 ],
-                const SizedBox(height: 18),
-                const Text(
-                  'جرّب تسألني عن',
-                  style: TextStyle(
-                    fontFamily: 'Cairo',
-                    fontWeight: FontWeight.w700,
-                    fontSize: 14,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    _SuggestionButton(
-                      text: 'ابحث عن عيادة قريبة',
-                      onTap: () => _sendMessage('عايز ألاقي عيادة قريبة مني'),
-                    ),
-                    _SuggestionButton(
-                      text: 'عايز أحجز موعد',
-                      onTap: () => _sendMessage('عايز أحجز موعد'),
-                    ),
-                    _SuggestionButton(
-                      text: 'أتابع دوري إزاي؟',
-                      onTap: () => _sendMessage('أتابع دوري الحالي إزاي؟'),
-                    ),
-                    _SuggestionButton(
-                      text: 'راجع مواعيدي',
-                      onTap: () => _sendMessage('عايز أراجع مواعيدي'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                _QuickActionsCard(onAction: _runDemoAction),
                 const SizedBox(height: 12),
                 const Text(
-                  'المساعد تجريبي لمساعدتك في خدمات التطبيق، ولا يقدم تشخيصًا طبيًا أو بديلًا عن استشارة الطبيب.',
+                  'المساعد يساعدك في خدمات التطبيق ومراجعة بياناتك، ولا يقدم تشخيصًا طبيًا أو بديلًا عن استشارة الطبيب.',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     color: ClinicTheme.muted,
@@ -183,21 +428,17 @@ class _PatientAiAssistantScreenState extends State<PatientAiAssistantScreen> {
               ],
             ),
           ),
-          _ChatInput(
+          StreamingChatInput(
             controller: _messageController,
+            isStreaming: _isStreaming,
+            hintText: 'اكتب سؤالك هنا...',
             onSend: () => _sendMessage(),
+            onStop: _stopStreaming,
           ),
         ],
       ),
     );
   }
-}
-
-class _ChatMessage {
-  const _ChatMessage({required this.text, required this.isUser});
-
-  final String text;
-  final bool isUser;
 }
 
 class _AgentWelcomeCard extends StatelessWidget {
@@ -222,7 +463,7 @@ class _AgentWelcomeCard extends StatelessWidget {
           SizedBox(width: 10),
           Expanded(
             child: Text(
-              'خلّي خطوات رحلتك الصحية أسهل. اسألني أو اختار إجراء من الاقتراحات.',
+              'خلّي رحلتك الصحية أسهل. اسألني أو اختار إجراء من الاقتراحات.',
               style: TextStyle(
                 color: ClinicTheme.onPrimaryContainer,
                 fontSize: 13,
@@ -231,43 +472,6 @@ class _AgentWelcomeCard extends StatelessWidget {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _MessageBubble extends StatelessWidget {
-  const _MessageBubble({required this.message});
-
-  final _ChatMessage message;
-
-  @override
-  Widget build(BuildContext context) {
-    return Align(
-      alignment: message.isUser
-          ? AlignmentDirectional.centerStart
-          : AlignmentDirectional.centerEnd,
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 310),
-        margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-        decoration: BoxDecoration(
-          color: message.isUser
-              ? ClinicTheme.primaryContainer
-              : ClinicTheme.surface,
-          border: Border.all(
-            color: message.isUser ? ClinicTheme.primary : ClinicTheme.border,
-          ),
-          borderRadius: BorderRadius.circular(15),
-        ),
-        child: Text(
-          message.text,
-          style: const TextStyle(
-            color: ClinicTheme.text,
-            fontSize: 13,
-            height: 1.55,
-          ),
-        ),
       ),
     );
   }
@@ -296,9 +500,9 @@ class _SuggestionButton extends StatelessWidget {
 }
 
 class _QuickActionsCard extends StatelessWidget {
-  const _QuickActionsCard({required this.onAction});
+  const _QuickActionsCard({required this.onPrompt});
 
-  final ValueChanged<String> onAction;
+  final ValueChanged<String> onPrompt;
 
   @override
   Widget build(BuildContext context) {
@@ -324,28 +528,22 @@ class _QuickActionsCard extends StatelessWidget {
           _ActionRow(
             icon: Icons.search,
             title: 'البحث عن عيادة',
-            subtitle: 'جهّز بحثًا تجريبيًا حسب التخصص والمنطقة',
-            onTap: () => onAction(
-              'تم تجهيز بحث تجريبي عن العيادات. يمكنك مراجعة التخصص والمنطقة في شاشة البحث.',
-            ),
+            subtitle: 'استعرض العيادات والأطباء المتاحين وتقييماتهم',
+            onTap: () => onPrompt('اعرض العيادات والأطباء المتاحين الآن'),
           ),
           const Divider(color: ClinicTheme.border),
           _ActionRow(
             icon: Icons.calendar_month_outlined,
             title: 'تجهيز حجز جديد',
-            subtitle: 'راجع خطوات الحجز قبل التأكيد',
-            onTap: () => onAction(
-              'تم تجهيز خطوات حجز تجريبية. لم يتم إنشاء حجز فعلي.',
-            ),
+            subtitle: 'اعرف المواعيد المتاحة واحجز موعدك بسهولة',
+            onTap: () => onPrompt('ساعدني أختار عيادة وأحجز موعد جديد'),
           ),
           const Divider(color: ClinicTheme.border),
           _ActionRow(
             icon: Icons.confirmation_number_outlined,
-            title: 'متابعة الدور',
-            subtitle: 'اعرف أين تجد رقم دورك ووقت الانتظار',
-            onTap: () => onAction(
-              'افتح قسم «حجوزاتي» ثم اختار «تتبع الدور» لمتابعة حجزك.',
-            ),
+            title: 'متابعة المواعيد والدور المباشر',
+            subtitle: 'استعرض حجوزاتك وحالة الانتظار وتقييماتك',
+            onTap: () => onPrompt('اعرض مواعيدي وحالة الدور المباشر'),
           ),
         ],
       ),
@@ -400,73 +598,6 @@ class _ActionRow extends StatelessWidget {
           ),
           const Icon(Icons.chevron_left, color: ClinicTheme.muted),
         ],
-      ),
-    );
-  }
-}
-
-class _ChatInput extends StatelessWidget {
-  const _ChatInput({required this.controller, required this.onSend});
-
-  final TextEditingController controller;
-  final VoidCallback onSend;
-
-  @override
-  Widget build(BuildContext context) {
-    return SafeArea(
-      top: false,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-        decoration: const BoxDecoration(
-          color: ClinicTheme.surface,
-          border: Border(top: BorderSide(color: ClinicTheme.border)),
-        ),
-        child: Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: controller,
-                textInputAction: TextInputAction.send,
-                onSubmitted: (_) => onSend(),
-                decoration: InputDecoration(
-                  hintText: 'اكتب سؤالك هنا...',
-                  hintStyle: const TextStyle(
-                    color: ClinicTheme.muted,
-                    fontSize: 13,
-                  ),
-                  filled: true,
-                  fillColor: const Color(0xFFF8FAFC),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    borderSide: const BorderSide(color: ClinicTheme.border),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    borderSide: const BorderSide(color: ClinicTheme.border),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            IconButton.filled(
-              onPressed: onSend,
-              tooltip: 'إرسال',
-              style: IconButton.styleFrom(
-                backgroundColor: ClinicTheme.primary,
-                foregroundColor: Colors.white,
-                fixedSize: const Size(42, 42),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
-              icon: const Icon(Icons.send, size: 19),
-            ),
-          ],
-        ),
       ),
     );
   }
