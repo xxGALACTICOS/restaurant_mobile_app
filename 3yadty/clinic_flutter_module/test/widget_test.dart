@@ -15,10 +15,18 @@ class _FakeStreamingAgentClient implements AgentChatClient {
     this.eventsFactory, {
     List<SavedConversation>? initialSessions,
     Map<String, List<SavedMessage>>? initialMessages,
+    Map<String, dynamic>? financialSummary,
   })  : sessions = List<SavedConversation>.from(initialSessions ?? const []),
         messagesBySession = Map<String, List<SavedMessage>>.from(
           initialMessages ?? const {},
-        );
+        ),
+        _financialSummary = financialSummary ??
+            const {
+              'total_income': 12000,
+              'total_expense': 3000,
+              'net_balance': 9000,
+              'revenue_growth_percent': 15.0,
+            };
 
   final Stream<AgentStreamEvent> Function({
     required String message,
@@ -28,7 +36,9 @@ class _FakeStreamingAgentClient implements AgentChatClient {
 
   final List<SavedConversation> sessions;
   final Map<String, List<SavedMessage>> messagesBySession;
+  final Map<String, dynamic> _financialSummary;
   final List<String> resetSessions = [];
+  int financialSummaryCalls = 0;
 
   @override
   Stream<AgentStreamEvent> streamChat({
@@ -71,6 +81,16 @@ class _FakeStreamingAgentClient implements AgentChatClient {
     sessions.removeWhere((s) => s.sessionId == sessionId);
     messagesBySession.remove(sessionId);
   }
+
+  @override
+  Future<Map<String, dynamic>> fetchFinancialSummary({
+    required AgentConfig config,
+    required String dateFrom,
+    required String dateTo,
+  }) async {
+    financialSummaryCalls++;
+    return _financialSummary;
+  }
 }
 
 void main() {
@@ -85,7 +105,7 @@ void main() {
     expect(navigator.canPop(), isFalse);
   });
 
-  testWidgets('AI assistant screen opens with its summary and action card', (
+  testWidgets('AI assistant screen opens with its summary and suggestions', (
     tester,
   ) async {
     await tester.pumpWidget(const ClinicFlutterApp());
@@ -98,8 +118,8 @@ void main() {
     expect(navigator.canPop(), isTrue);
     expect(find.text('مساعد إدارة العيادة'), findsOneWidget);
     expect(find.textContaining('ملخص الأداء المالي'), findsOneWidget);
-    expect(find.text('تأكيد الإرسال'), findsOneWidget);
-    expect(find.text('إلغاء'), findsOneWidget);
+    expect(find.text('مقترحات يمكنك سؤالها'), findsOneWidget);
+    expect(find.text('تأكيد الإرسال'), findsNothing);
   });
 
   testWidgets('Patient AI assistant opens with patient-focused content', (
@@ -424,5 +444,36 @@ void main() {
     final plainStreaming = TextSpan(children: streamingSpans).toPlainText();
     expect(plainStreaming, 'موعدك في عيادة الإخلاص');
     expect(plainStreaming.contains('**'), isFalse);
+  });
+
+  testWidgets('ClinicAiAssistantScreen hides financial summary in nurse role and uses injected client', (
+    tester,
+  ) async {
+    final fakeClient = _FakeStreamingAgentClient(
+      ({required message, sessionId, required config}) => const Stream.empty(),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Directionality(
+          textDirection: TextDirection.rtl,
+          child: ClinicAiAssistantScreen(
+            config: const AgentConfig(
+              role: AgentRole.nurse,
+              userId: AgentConfig.defaultDoctorUserId,
+              clinicId: AgentConfig.defaultClinicId,
+            ),
+            client: fakeClient,
+            autoLoadHistory: false,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(fakeClient.financialSummaryCalls, 0);
+
+    await tester.tap(find.text(AgentRole.clinic.labelAr));
+    await tester.pumpAndSettle();
+    expect(fakeClient.financialSummaryCalls, 1);
   });
 }

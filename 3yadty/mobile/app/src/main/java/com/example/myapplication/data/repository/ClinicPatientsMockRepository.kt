@@ -36,6 +36,10 @@ data class ClinicPatient(
 object ClinicPatientsMockRepository {
     val patients = mutableStateListOf<ClinicPatient>()
 
+    fun clear() {
+        patients.clear()
+    }
+
     suspend fun refreshFromSupabase(source: ClinicRemoteDataSource = SupabaseClinicRemoteDataSource) {
         val clinicId = source.currentClinicId()
         val rows = source.clinicPatients(clinicId)

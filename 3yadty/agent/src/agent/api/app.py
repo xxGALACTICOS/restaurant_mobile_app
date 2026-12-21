@@ -190,54 +190,68 @@ def create_app(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Financial summary is available to clinic and doctor accounts only.",
             )
+        current_start: date | None = None
+        current_end: date | None = None
+        try:
+            if date_from.strip():
+                current_start = date.fromisoformat(date_from.strip())
+            if date_to.strip():
+                current_end = date.fromisoformat(date_to.strip())
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid date format (expected YYYY-MM-DD): {exc}",
+            ) from exc
+        if current_start and current_end and current_start > current_end:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="date_from must be on or before date_to.",
+            )
+
         try:
             cfg: Settings = request.app.state.settings
             tools = build_tools_for_user(user=user, settings=cfg)
-            finance_tool = next(
-                (tool for tool in tools if tool.__name__ == "get_financial_transactions"),
-                None,
-            )
             analytics_tool = next(
                 (tool for tool in tools if tool.__name__ == "get_clinic_analytics"),
                 None,
             )
-            if finance_tool is None or analytics_tool is None:
+            if analytics_tool is None:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Financial access is not available for this account.",
                 )
-            result = finance_tool(
-                date_from=date_from,
-                date_to=date_to,
-                transaction_type="expense",
-                limit=1,
+            analytics_result = analytics_tool(
+                date_from=current_start.isoformat() if current_start else "",
+                date_to=current_end.isoformat() if current_end else "",
             )
-            if not result.get("ok"):
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail=str(result.get("error") or "Unable to load financial expenses."),
-                )
-            analytics_result = analytics_tool(date_from=date_from, date_to=date_to)
             if not analytics_result.get("ok"):
                 raise HTTPException(
                     status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail=str(analytics_result.get("error") or "Unable to load appointment revenue."),
+                    detail=str(
+                        analytics_result.get("error")
+                        or "Unable to load financial summary."
+                    ),
                 )
-            totals = result.get("totals") or {}
             analytics_finances = analytics_result.get("financial_summary") or {}
-            current_income = float(analytics_finances.get("completed_appointments_revenue") or 0)
-            current_expense = float(totals.get("total_expense") or 0)
+            current_income = float(
+                analytics_finances.get("completed_appointments_revenue") or 0
+            )
+            current_expense = float(
+                analytics_finances.get("recorded_expenses") or 0
+            )
             previous_income = 0.0
-            if date_from and date_to:
-                current_start = date.fromisoformat(date_from)
-                current_end = date.fromisoformat(date_to)
-                previous_month_end = current_start - timedelta(days=1)
-                previous_start = previous_month_end.replace(day=1)
+            if current_start and current_end:
                 elapsed_days = (current_end - current_start).days
-                previous_end = min(
-                    previous_month_end,
-                    previous_start + timedelta(days=elapsed_days),
-                )
+                previous_end_base = current_start - timedelta(days=1)
+                if current_start.day == 1:
+                    previous_start = previous_end_base.replace(day=1)
+                    previous_end = min(
+                        previous_end_base,
+                        previous_start + timedelta(days=elapsed_days),
+                    )
+                else:
+                    previous_end = previous_end_base
+                    previous_start = previous_end - timedelta(days=elapsed_days)
                 previous_result = analytics_tool(
                     date_from=previous_start.isoformat(),
                     date_to=previous_end.isoformat(),
@@ -245,10 +259,15 @@ def create_app(
                 if not previous_result.get("ok"):
                     raise HTTPException(
                         status_code=status.HTTP_502_BAD_GATEWAY,
-                        detail=str(previous_result.get("error") or "Unable to load previous financial period."),
+                        detail=str(
+                            previous_result.get("error")
+                            or "Unable to load previous financial period."
+                        ),
                     )
                 previous_finances = previous_result.get("financial_summary") or {}
-                previous_income = float(previous_finances.get("completed_appointments_revenue") or 0)
+                previous_income = float(
+                    previous_finances.get("completed_appointments_revenue") or 0
+                )
             revenue_growth = (
                 round(((current_income - previous_income) / previous_income) * 100, 2)
                 if previous_income > 0
@@ -256,7 +275,7 @@ def create_app(
             )
             return {
                 "ok": True,
-                "clinic_id": result.get("clinic_id"),
+                "clinic_id": analytics_result.get("clinic_id"),
                 "totals": {
                     "total_income": current_income,
                     "total_expense": current_expense,

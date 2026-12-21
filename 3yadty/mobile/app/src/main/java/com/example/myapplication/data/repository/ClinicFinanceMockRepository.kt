@@ -25,6 +25,10 @@ data class ClinicFinancialTransaction(
 object ClinicFinanceMockRepository {
     val transactions = mutableStateListOf<ClinicFinancialTransaction>()
 
+    fun clear() {
+        transactions.clear()
+    }
+
     suspend fun refreshFromSupabase(source: ClinicRemoteDataSource = SupabaseClinicRemoteDataSource) {
         val clinicId = source.currentClinicId()
         val rows = source.transactions(clinicId)

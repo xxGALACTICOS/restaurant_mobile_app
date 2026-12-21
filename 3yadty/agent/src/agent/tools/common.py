@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from agent.audit import log_tool_audit
 from agent.auth import UserContext
@@ -204,10 +206,18 @@ def normalize_period_id(value: str) -> str:
         )
     if cleaned in PERIOD_ALIASES:
         return PERIOD_ALIASES[cleaned]
+    tokens = [tok for tok in re.split(r"[\s_\-/]+", cleaned) if tok]
+    for tok in tokens:
+        if tok in PERIOD_ALIASES:
+            return PERIOD_ALIASES[tok]
     for alias, canonical in PERIOD_ALIASES.items():
-        if alias in cleaned:
+        # Only allow substring matching for multi-character non-ASCII/long aliases,
+        # never short ASCII strings like 'am' that appear inside unrelated words.
+        if len(alias) >= 4 and alias in cleaned:
             return canonical
-    return cleaned
+    raise ValueError(
+        f"Invalid period_id '{value}'. Expected 'morning', 'evening', or 'night'."
+    )
 
 
 def default_scheduled_time(period_id: str) -> str:
@@ -228,12 +238,20 @@ def parse_number(raw: Any) -> float | None:
         return None
 
 
+def _clinic_timezone():
+    try:
+        return ZoneInfo("Africa/Cairo")
+    except ZoneInfoNotFoundError:
+        return timezone(timedelta(hours=2))
+
+
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
 def utc_today_iso() -> str:
-    return datetime.now(timezone.utc).date().isoformat()
+    """Return today's date in the clinic's local timezone (Africa/Cairo)."""
+    return datetime.now(_clinic_timezone()).date().isoformat()
 
 
 def parse_iso_timestamp(raw: Any) -> datetime | None:

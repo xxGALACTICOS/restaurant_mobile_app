@@ -27,14 +27,18 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _normalize_uuid_or_new(raw: str | None) -> str:
+def _parse_valid_uuid(raw: str | None) -> str | None:
     cleaned = (raw or "").strip()
-    if cleaned:
-        try:
-            return str(uuid.UUID(cleaned))
-        except ValueError:
-            pass
-    return str(uuid.uuid4())
+    if not cleaned:
+        return None
+    try:
+        return str(uuid.UUID(cleaned))
+    except ValueError:
+        return None
+
+
+def _normalize_uuid_or_new(raw: str | None) -> str:
+    return _parse_valid_uuid(raw) or str(uuid.uuid4())
 
 
 def _is_missing_table_error(exc: Exception) -> bool:
@@ -43,7 +47,7 @@ def _is_missing_table_error(exc: Exception) -> bool:
         "pgrst205" in text
         or "42p01" in text
         or "could not find the table" in text
-        or "does not exist" in text
+        or ("relation" in text and "does not exist" in text)
     )
 
 
@@ -394,7 +398,7 @@ class ConversationRepository:
                     self._activate_fallback(exc)
                 else:
                     logger.exception("Failed to ensure conversation in Supabase: %s", exc)
-                    self._activate_fallback(exc)
+                    raise
 
         row = self._get_sqlite().ensure_conversation(user, sid, title=title)
         return str(row["id"])
@@ -448,7 +452,7 @@ class ConversationRepository:
                     self._activate_fallback(exc)
                 else:
                     logger.exception("Failed to save message in Supabase: %s", exc)
-                    self._activate_fallback(exc)
+                    raise
 
         # Ensure conversation exists in SQLite before inserting message
         self._get_sqlite().ensure_conversation(user, sid)
@@ -506,7 +510,7 @@ class ConversationRepository:
                     self._activate_fallback(exc)
                 else:
                     logger.exception("Failed to list conversations in Supabase: %s", exc)
-                    self._activate_fallback(exc)
+                    raise
 
         return self._get_sqlite().list_conversations(user.user_id, role=role, limit=cap)
 
@@ -516,7 +520,7 @@ class ConversationRepository:
         session_id: str,
         limit: int = 200,
     ) -> list[dict[str, Any]] | None:
-        sid = session_id.strip()
+        sid = _parse_valid_uuid(session_id)
         if not sid:
             return None
         db = self._get_supabase(user)
@@ -550,12 +554,12 @@ class ConversationRepository:
                     self._activate_fallback(exc)
                 else:
                     logger.exception("Failed to load messages from Supabase: %s", exc)
-                    self._activate_fallback(exc)
+                    raise
 
         return self._get_sqlite().get_messages(user.user_id, sid, limit=limit)
 
     def delete_conversation(self, user: UserContext, session_id: str) -> bool:
-        sid = session_id.strip()
+        sid = _parse_valid_uuid(session_id)
         if not sid:
             return False
         db = self._get_supabase(user)
@@ -586,6 +590,6 @@ class ConversationRepository:
                     self._activate_fallback(exc)
                 else:
                     logger.exception("Failed to delete conversation in Supabase: %s", exc)
-                    self._activate_fallback(exc)
+                    raise
 
         return self._get_sqlite().delete_conversation(user.user_id, sid)

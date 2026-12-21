@@ -322,6 +322,12 @@ abstract class AgentChatClient {
     required String sessionId,
     required AgentConfig config,
   });
+
+  Future<Map<String, dynamic>> fetchFinancialSummary({
+    required AgentConfig config,
+    required String dateFrom,
+    required String dateTo,
+  });
 }
 
 class HttpAgentChatClient implements AgentChatClient {
@@ -342,6 +348,7 @@ class HttpAgentChatClient implements AgentChatClient {
     return trimmed;
   }
 
+  @override
   Future<Map<String, dynamic>> fetchFinancialSummary({
     required AgentConfig config,
     required String dateFrom,
@@ -362,13 +369,19 @@ class HttpAgentChatClient implements AgentChatClient {
           .forEach(request.headers.set);
       final response = await request.close();
       final body = await response.transform(utf8.decoder).join();
-      final decoded = jsonDecode(body);
+      dynamic decoded;
+      try {
+        decoded = body.isEmpty ? null : jsonDecode(body);
+      } catch (_) {
+        decoded = null;
+      }
       if (response.statusCode != HttpStatus.ok ||
           decoded is! Map<String, dynamic> ||
           decoded['ok'] != true) {
         final detail = decoded is Map ? decoded['detail'] : null;
         throw HttpException(
-          detail?.toString() ?? 'تعذر تحميل الملخص المالي.',
+          detail?.toString() ??
+              'تعذر تحميل الملخص المالي (HTTP ${response.statusCode}).',
         );
       }
       final totals = decoded['totals'];

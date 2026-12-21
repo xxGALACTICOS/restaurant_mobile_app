@@ -25,6 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.myapplication.data.repository.ClinicStatusMockRepository
+import com.example.myapplication.data.repository.SupabaseAuthRepository
 import com.example.myapplication.data.repository.SupabaseDataRepository
 import com.example.myapplication.data.remote.SupabaseRuntime
 import com.example.myapplication.presentation.screens.auth.LoginActivity
@@ -107,7 +108,7 @@ class ClinicMoreActivity : ComponentActivity() {
                         }
                     },
                     onLogout = {
-                        SupabaseRuntime.store.clear()
+                        SupabaseAuthRepository.clearLocalSession()
                         startActivity(Intent(this, LoginActivity::class.java).apply {
                             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
                         })

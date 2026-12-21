@@ -44,9 +44,6 @@ class _ClinicAiAssistantScreenState extends State<ClinicAiAssistantScreen> {
   bool _isLoadingHistory = false;
   int _messageSeq = 0;
 
-  String _actionState = '';
-  bool _showActionCard = true;
-
   @override
   void initState() {
     super.initState();
@@ -311,20 +308,6 @@ class _ClinicAiAssistantScreenState extends State<ClinicAiAssistantScreen> {
     });
   }
 
-  void _confirmAction() {
-    setState(() {
-      _showActionCard = false;
-      _actionState = 'تم تأكيد الإجراء.';
-    });
-  }
-
-  void _cancelAction() {
-    setState(() {
-      _showActionCard = false;
-      _actionState = 'تم إلغاء الإجراء.';
-    });
-  }
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -437,28 +420,11 @@ class _ClinicAiAssistantScreenState extends State<ClinicAiAssistantScreen> {
               padding: const EdgeInsets.all(16),
               children: [
                 if (_messages.isEmpty) ...[
-                  _FinancialSummaryCard(config: _config),
-                  const SizedBox(height: 12),
-                  if (_showActionCard)
-                    _ActionConfirmationCard(
-                      onConfirm: _confirmAction,
-                      onCancel: _cancelAction,
-                    ),
-                  if (_actionState.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: ClinicTheme.successContainer,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Text(
-                        _actionState,
-                        style: const TextStyle(color: ClinicTheme.success),
-                      ),
-                    ),
+                  if (_config.role == AgentRole.clinic ||
+                      _config.role == AgentRole.doctor) ...[
+                    _FinancialSummaryCard(config: _config, client: _client),
+                    const SizedBox(height: 16),
                   ],
-                  const SizedBox(height: 16),
                 ] else ...[
                   ..._messages.map(
                     (message) => StreamingMessageBubble(message: message),
@@ -550,9 +516,13 @@ class _ClinicAiAssistantScreenState extends State<ClinicAiAssistantScreen> {
 }
 
 class _FinancialSummaryCard extends StatefulWidget {
-  const _FinancialSummaryCard({required this.config});
+  const _FinancialSummaryCard({
+    required this.config,
+    required this.client,
+  });
 
   final AgentConfig config;
+  final AgentChatClient client;
 
   @override
   State<_FinancialSummaryCard> createState() => _FinancialSummaryCardState();
@@ -561,15 +531,25 @@ class _FinancialSummaryCard extends StatefulWidget {
 class _FinancialSummaryCardState extends State<_FinancialSummaryCard> {
   late Future<Map<String, dynamic>> _summaryFuture;
   late final DateTime _monthStart;
-  late final DateTime _nextMonthStart;
 
   @override
   void initState() {
     super.initState();
     final now = DateTime.now();
     _monthStart = DateTime(now.year, now.month);
-    _nextMonthStart = DateTime(now.year, now.month + 1);
     _summaryFuture = _loadSummary();
+  }
+
+  @override
+  void didUpdateWidget(covariant _FinancialSummaryCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.config.role != widget.config.role ||
+        oldWidget.config.baseUrl != widget.config.baseUrl ||
+        oldWidget.config.clinicId != widget.config.clinicId ||
+        oldWidget.config.bearerToken != widget.config.bearerToken ||
+        oldWidget.client != widget.client) {
+      _summaryFuture = _loadSummary();
+    }
   }
 
   String _date(DateTime value) =>
@@ -578,7 +558,7 @@ class _FinancialSummaryCardState extends State<_FinancialSummaryCard> {
       '${value.day.toString().padLeft(2, '0')}';
 
   Future<Map<String, dynamic>> _loadSummary() {
-    return HttpAgentChatClient().fetchFinancialSummary(
+    return widget.client.fetchFinancialSummary(
       config: widget.config,
       dateFrom: _date(_monthStart),
       dateTo: _date(DateTime.now()),
@@ -818,96 +798,6 @@ class _FinancialMetric extends StatelessWidget {
           style: TextStyle(color: ClinicTheme.muted, fontSize: 10),
         ),
       ],
-    );
-  }
-}
-
-class _ActionConfirmationCard extends StatelessWidget {
-  const _ActionConfirmationCard({
-    required this.onConfirm,
-    required this.onCancel,
-  });
-
-  final VoidCallback onConfirm;
-  final VoidCallback onCancel;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: ClinicTheme.warningContainer,
-        border: Border.all(color: ClinicTheme.warning),
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const Row(
-            children: [
-              Icon(
-                Icons.notifications_active_outlined,
-                color: Color(0xFF92400E),
-                size: 20,
-              ),
-              SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'تأكيد إرسال تنبيه للمرضى',
-                  style: TextStyle(
-                    fontFamily: 'Cairo',
-                    fontWeight: FontWeight.w700,
-                    fontSize: 14,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          const Text(
-            'هل تريد إرسال إشعار بتحديث وقت الانتظار المتوقع إلى 4 مرضى في قائمة الانتظار؟',
-            style: TextStyle(
-              color: Color(0xFF92400E),
-              fontSize: 12,
-              height: 1.5,
-            ),
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: ElevatedButton(
-                  onPressed: onConfirm,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: ClinicTheme.primary,
-                    foregroundColor: Colors.white,
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                  child: const Text('تأكيد الإرسال'),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: onCancel,
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: ClinicTheme.text,
-                    side: const BorderSide(color: ClinicTheme.border),
-                    backgroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                  child: const Text('إلغاء'),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
     );
   }
 }

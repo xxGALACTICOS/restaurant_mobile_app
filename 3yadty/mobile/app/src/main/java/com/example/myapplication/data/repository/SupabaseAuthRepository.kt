@@ -193,16 +193,32 @@ object SupabaseAuthRepository : AuthRepository {
             SupabaseRuntime.refreshSessionIfNeeded()
             val userId = SupabaseRuntime.store.userId() ?: return@withContext null
             val response = SupabaseRuntime.api.getProfile("eq." + userId)
-            if (!response.isSuccessful) throw IllegalStateException(readableError(response.code(), response.errorBody()?.string()))
-            val profile = response.body()?.firstOrNull() ?: throw IllegalStateException("ملف المستخدم غير موجود.")
+            if (response.code() in listOf(401, 403)) {
+                clearLocalSession()
+                return@withContext null
+            }
+            if (!response.isSuccessful) {
+                // Transient server error — keep saved session rather than forcing logout.
+                return@withContext null
+            }
+            val profile = response.body()?.firstOrNull() ?: run {
+                clearLocalSession()
+                return@withContext null
+            }
             val role = when (profile.role.lowercase()) {
                 "patient" -> AccountRole.Patient
                 "clinic" -> AccountRole.Clinic
-                else -> throw IllegalStateException("نوع الحساب غير مدعوم.")
+                else -> {
+                    clearLocalSession()
+                    return@withContext null
+                }
             }
             AuthSession(role, SupabaseRuntime.store.accessToken(), userId)
-        } catch (error: Exception) {
-            SupabaseRuntime.store.clear()
+        } catch (_: java.io.IOException) {
+            // Network/offline failure — preserve saved tokens for when connectivity returns.
+            null
+        } catch (_: Exception) {
+            clearLocalSession()
             null
         }
     }
@@ -212,7 +228,15 @@ object SupabaseAuthRepository : AuthRepository {
         if (!response.isSuccessful) throw IllegalStateException(readableError(response.code(), response.errorBody()?.string()))
     }
 
-    suspend fun signOut() = withContext(Dispatchers.IO) { SupabaseRuntime.store.clear() }
+    fun clearLocalSession() {
+        runCatching { SupabaseRuntime.store.clear() }
+        SupabasePatientStore.clear()
+        ClinicAppointmentsMockRepository.clear()
+        ClinicFinanceMockRepository.clear()
+        ClinicPatientsMockRepository.clear()
+    }
+
+    suspend fun signOut() = withContext(Dispatchers.IO) { clearLocalSession() }
 
     private fun readableError(code: Int, body: String?): String {
         val details = body.orEmpty()

@@ -259,6 +259,7 @@ def create_directory_tools(ctx: ToolContext) -> list[Callable[..., dict[str, Any
                     prof_resp = (
                         db.table(PROFILES_TABLE)
                         .select("id, full_name")
+                        .in_("id", sorted(patient_ids))
                         .execute()
                     )
                     for p in prof_resp.data or []:

@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import com.example.myapplication.data.repository.*
 import com.example.myapplication.domain.models.PatientBooking
 import com.example.myapplication.presentation.components.*
+import com.example.myapplication.presentation.navigation.AgentFlutterLauncher
 import com.example.myapplication.ui.theme.*
 
 class MyAppointmentsActivity : ComponentActivity() {
@@ -32,7 +33,9 @@ class MyAppointmentsActivity : ComponentActivity() {
                     onDetails = { startActivity(Intent(this, ClinicDetailsActivity::class.java).putExtra("clinic_id", it.clinicId)) },
                     onReview = { startActivity(Intent(this, ReviewActivity::class.java).putExtra("reference", it.reference)) },
                     onHome = { startActivity(Intent(this, PatientHomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)); finish() },
-                    onSearch = { startActivity(Intent(this, ClinicSearchActivity::class.java)); finish() }
+                    onSearch = { startActivity(Intent(this, ClinicSearchActivity::class.java)); finish() },
+                    onAssistant = { AgentFlutterLauncher.launchPatientAssistant(this) },
+                    onProfile = { startActivity(Intent(this, PatientProfileActivity::class.java)); finish() }
                 )
             }
         }
@@ -40,7 +43,16 @@ class MyAppointmentsActivity : ComponentActivity() {
 }
 
 @Composable
-fun MyAppointmentsScreen(onTrack: (PatientBooking) -> Unit, onDetails: (PatientBooking) -> Unit, onReview: (PatientBooking) -> Unit, onHome: () -> Unit, onSearch: () -> Unit, dataVm: PatientDataViewModel = androidx.lifecycle.viewmodel.compose.viewModel()) {
+fun MyAppointmentsScreen(
+    onTrack: (PatientBooking) -> Unit,
+    onDetails: (PatientBooking) -> Unit,
+    onReview: (PatientBooking) -> Unit,
+    onHome: () -> Unit,
+    onSearch: () -> Unit,
+    onAssistant: () -> Unit = {},
+    onProfile: () -> Unit = {},
+    dataVm: PatientDataViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+) {
     var tab by remember { mutableIntStateOf(0) }
     var pendingCancel by remember { mutableStateOf<PatientBooking?>(null) }
     val statuses = listOf("Upcoming", "Completed", "Cancelled")
@@ -54,6 +66,8 @@ fun MyAppointmentsScreen(onTrack: (PatientBooking) -> Unit, onDetails: (PatientB
                 NavigationBarItem(false, onHome, icon = { Icon(Icons.Outlined.Home, null) }, label = { Text("الرئيسية") })
                 NavigationBarItem(false, onSearch, icon = { Icon(Icons.Outlined.Search, null) }, label = { Text("العيادات") })
                 NavigationBarItem(true, {}, icon = { Icon(Icons.Outlined.CalendarMonth, null) }, label = { Text("حجوزاتي") })
+                NavigationBarItem(false, onAssistant, icon = { Icon(Icons.Outlined.AutoAwesome, null) }, label = { Text("المساعد") })
+                NavigationBarItem(false, onProfile, icon = { Icon(Icons.Outlined.Person, null) }, label = { Text("حسابي") })
             }
         }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(Dimens.Medium), verticalArrangement = Arrangement.spacedBy(Dimens.Small)) {

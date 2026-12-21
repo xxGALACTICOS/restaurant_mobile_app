@@ -60,6 +60,17 @@ class ClinicAnalyticsFlutterActivity : FlutterActivity() {
         }
         val averageVisit = durations.takeIf { it.isNotEmpty() }?.average()
 
+        val waitingDurations = currentAppointments.mapNotNull { row ->
+            val started = parseTimestamp(row["started_at"]?.toString()) ?: return@mapNotNull null
+            val scheduled = parseScheduledLocalTimestamp(
+                row["appointment_date"]?.toString(),
+                row["scheduled_time"]?.toString()
+            ) ?: return@mapNotNull null
+            val minutes = (started - scheduled) / 60_000L
+            minutes.takeIf { it in 0..360 }?.toDouble()
+        }
+        val averageWaiting = waitingDurations.takeIf { it.isNotEmpty() }?.average()
+
         val currentTransactions = transactions.filter {
             val date = it["transaction_date"]?.toString().orEmpty()
             date >= currentStartText && date <= endDate
@@ -82,15 +93,24 @@ class ClinicAnalyticsFlutterActivity : FlutterActivity() {
             ((currentAppointments.size - previousAppointments.size).toDouble() / previousAppointments.size) * 100.0
         } else null
 
-        val hourCounts = IntArray(6)
+        val allHourCounts = IntArray(24)
         currentAppointments.forEach { row ->
             val hour = row["scheduled_time"]?.toString().orEmpty().take(2).toIntOrNull() ?: return@forEach
-            if (hour in 14..19) hourCounts[hour - 14]++
+            if (hour in 0..23) allHourCounts[hour]++
         }
-        val peakIndex = hourCounts.indices.maxByOrNull { hourCounts[it] } ?: 0
-        val peakStart = peakIndex + 14
-        val peakEnd = peakStart + 1
-        val peakText = if (hourCounts.sum() == 0) "لا توجد بيانات كافية لتحديد وقت الذروة."
+        val activeHours = allHourCounts.indices.filter { allHourCounts[it] > 0 }
+        val peakStart = allHourCounts.indices.maxByOrNull { allHourCounts[it] } ?: 14
+        val peakEnd = (peakStart + 1) % 24
+        val windowStart = when {
+            activeHours.isEmpty() -> 14
+            activeHours.first() in 14..19 && activeHours.last() in 14..19 -> 14
+            else -> (peakStart - 2).coerceIn(0, 18)
+        }
+        val windowHours = (windowStart until windowStart + 6).toList()
+        val hourCounts = windowHours.map { allHourCounts[it] }
+        val hourLabels = windowHours.map { shortHourLabel(it) }
+        val totalHourly = allHourCounts.sum()
+        val peakText = if (totalHourly == 0) "لا توجد بيانات كافية لتحديد وقت الذروة."
             else "أكثر وقت للحجوزات خلال آخر 30 يومًا كان بين " + hourLabel(peakStart) + " و" + hourLabel(peakEnd) + "."
         val insight = when {
             currentAppointments.isEmpty() -> "لا توجد مواعيد كافية خلال آخر 30 يومًا لاستخلاص مؤشرات تشغيلية."
@@ -105,17 +125,26 @@ class ClinicAnalyticsFlutterActivity : FlutterActivity() {
             "cancelledAppointments" to cancelledCount,
             "cancellationRate" to if (currentAppointments.isEmpty()) 0.0 else cancelledCount * 100.0 / currentAppointments.size,
             "averageVisitMinutes" to averageVisit,
-            "averageWaitingMinutes" to null,
+            "averageWaitingMinutes" to averageWaiting,
             "netProfit" to currentNet,
             "netProfitGrowthPercent" to netProfitGrowth,
             "appointmentGrowthPercent" to appointmentGrowth,
-            "hourlyBookings" to hourCounts.toList(),
-            "peakHoursLabel" to if (hourCounts.sum() == 0) "لا توجد بيانات" else hourLabel(peakStart) + " – " + hourLabel(peakEnd),
+            "hourlyBookings" to hourCounts,
+            "hourlyLabels" to hourLabels,
+            "peakHoursLabel" to if (totalHourly == 0) "لا توجد بيانات" else hourLabel(peakStart) + " – " + hourLabel(peakEnd),
             "operationalInsight" to insight
         )
     }
 
     private fun formatDate(date: Date): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(date)
+
+    private fun parseScheduledLocalTimestamp(dateStr: String?, timeStr: String?): Long? {
+        if (dateStr.isNullOrBlank() || timeStr.isNullOrBlank()) return null
+        val normalizedTime = if (timeStr.length == 5) "$timeStr:00" else timeStr.take(8)
+        return runCatching {
+            SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).parse("$dateStr $normalizedTime")?.time
+        }.getOrNull()
+    }
 
     private fun parseTimestamp(value: String?): Long? {
         if (value.isNullOrBlank()) return null
@@ -131,6 +160,11 @@ class ClinicAnalyticsFlutterActivity : FlutterActivity() {
     private fun hourLabel(hour: Int): String {
         val normalized = ((hour + 11) % 12) + 1
         return normalized.toString().padStart(2, '0') + if (hour < 12) "ص" else "م"
+    }
+
+    private fun shortHourLabel(hour: Int): String {
+        val normalized = ((hour + 11) % 12) + 1
+        return normalized.toString() + if (hour < 12) "ص" else "م"
     }
 
     companion object { private const val CHANNEL = "3yadty/clinic_analytics" }

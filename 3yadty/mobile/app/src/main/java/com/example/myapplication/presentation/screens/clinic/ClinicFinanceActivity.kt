@@ -113,8 +113,8 @@ private fun ClinicFinanceScreen(
     val expenses = filteredTransactions.filter { it.type == FinanceTransactionType.EXPENSE }.sumOf { it.amount }
     val moneyFormat = java.text.NumberFormat.getNumberInstance(java.util.Locale("ar", "EG"))
     val values = Triple(moneyFormat.format(income), moneyFormat.format(expenses), moneyFormat.format(income - expenses))
-    val weeklyRevenue = (0..3).map { week -> filteredTransactions.filter { it.type == FinanceTransactionType.INCOME && ((it.date.takeLast(2).toIntOrNull() ?: 1) - 1) / 7 == week }.sumOf { it.amount } }
-    val weeklyExpenses = (0..3).map { week -> filteredTransactions.filter { it.type == FinanceTransactionType.EXPENSE && ((it.date.takeLast(2).toIntOrNull() ?: 1) - 1) / 7 == week }.sumOf { it.amount } }
+    val weeklyRevenue = (0..3).map { week -> filteredTransactions.filter { it.type == FinanceTransactionType.INCOME && (((it.date.takeLast(2).toIntOrNull() ?: 1) - 1) / 7).coerceIn(0, 3) == week }.sumOf { it.amount } }
+    val weeklyExpenses = (0..3).map { week -> filteredTransactions.filter { it.type == FinanceTransactionType.EXPENSE && (((it.date.takeLast(2).toIntOrNull() ?: 1) - 1) / 7).coerceIn(0, 3) == week }.sumOf { it.amount } }
     val chartMax = (weeklyRevenue + weeklyExpenses).maxOrNull()?.coerceAtLeast(1.0) ?: 1.0
 
     Scaffold(

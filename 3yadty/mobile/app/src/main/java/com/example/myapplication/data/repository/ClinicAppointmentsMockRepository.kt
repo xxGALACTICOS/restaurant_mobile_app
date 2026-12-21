@@ -51,6 +51,11 @@ object ClinicAppointmentsMockRepository {
     val appointments = mutableStateListOf<ClinicAppointment>()
     private val currentQueueId = mutableStateOf<String?>(null)
 
+    fun clear() {
+        appointments.clear()
+        currentQueueId.value = null
+    }
+
     suspend fun refreshFromSupabase(source: ClinicRemoteDataSource = SupabaseClinicRemoteDataSource) {
         val clinicId = source.currentClinicId()
         val rows = source.appointmentsForClinic(clinicId)

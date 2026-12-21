@@ -30,7 +30,7 @@ class FakeSupabaseQuery:
         self._table_name = table_name
         self._op = "select"
         self._payload = None
-        self._filters: list[tuple[str, object]] = []
+        self._filters: list[tuple[str, str, object]] = []
         self._limit: int | None = None
 
     def select(self, columns: str = "*") -> FakeSupabaseQuery:
@@ -52,7 +52,11 @@ class FakeSupabaseQuery:
         return self
 
     def eq(self, column: str, value: object) -> FakeSupabaseQuery:
-        self._filters.append((column, value))
+        self._filters.append(("eq", column, value))
+        return self
+
+    def in_(self, column: str, values: list[object]) -> FakeSupabaseQuery:
+        self._filters.append(("in", column, set(values)))
         return self
 
     def limit(self, count: int) -> FakeSupabaseQuery:
@@ -60,8 +64,10 @@ class FakeSupabaseQuery:
         return self
 
     def _matches(self, row: dict) -> bool:
-        for col, val in self._filters:
-            if row.get(col) != val:
+        for op, col, val in self._filters:
+            if op == "eq" and row.get(col) != val:
+                return False
+            if op == "in" and row.get(col) not in val:
                 return False
         return True
 
@@ -133,7 +139,9 @@ class FakeSupabaseClient:
 
 
 def _today_iso() -> str:
-    return datetime.now(timezone.utc).date().isoformat()
+    from agent.tools.common import utc_today_iso
+
+    return utc_today_iso()
 
 
 def _sample_supabase() -> FakeSupabaseClient:
@@ -663,6 +671,7 @@ class TestDoctorClinicAndNurseTools(unittest.TestCase):
         self.assertIsNotNone(created["clinic_patient"])
 
         # Reorder new booking to position 1 among active appointments (appt-2, appt-3, new_id)
+        # without colliding with completed appt-1 at queue_number 1.
         reordered = tools["reorder_queue_appointment"](
             appointment_id_or_ref=new_id, new_queue_number=1
         )
@@ -670,7 +679,8 @@ class TestDoctorClinicAndNurseTools(unittest.TestCase):
         self.assertEqual(
             [a["id"] for a in reordered["queue"]], [new_id, "appt-2", "appt-3"]
         )
-        self.assertEqual([a["queue_number"] for a in reordered["queue"]], [1, 2, 3])
+        self.assertEqual([a["queue_number"] for a in reordered["queue"]], [2, 3, 4])
+        self.assertEqual(reordered["new_queue_number"], 2)
 
         # Status progression sets started_at & completed_at
         in_prog = tools["update_appointment_status"](
@@ -1029,6 +1039,163 @@ class TestFastAPIServer(unittest.TestCase):
         with patch("agent.db.supabase_client.create_client", return_value=fake_client):
             get_supabase_client(pub_settings, access_token="user-jwt")
         fake_client.postgrest.auth.assert_called_once_with("user-jwt")
+
+    def test_verify_supabase_token_ignores_user_metadata_clinic_and_role_spoofing(self) -> None:
+        from unittest.mock import patch
+        from fastapi import HTTPException
+        from agent.auth import verify_supabase_token
+
+        db = _sample_supabase()
+        settings = Settings(
+            gemini_api_key="dummy",
+            supabase_url="https://example.supabase.co",
+            supabase_key="sb_secret_abc123",
+        )
+        spoofed_claims = {
+            "id": "owner-1",
+            "user_metadata": {"role": "doctor", "clinic_id": 2},
+            "app_metadata": {},
+        }
+        with (
+            patch("agent.auth.verify_supabase_access_token", return_value=spoofed_claims),
+            patch("agent.auth.get_supabase_client", return_value=db),
+        ):
+            ctx = verify_supabase_token("valid-jwt", settings)
+        # Must resolve clinic 1 from clinics.owner_id, NOT spoofed user_metadata.clinic_id=2
+        self.assertEqual(ctx.clinic_id, 1)
+        self.assertEqual(ctx.role, "clinic")
+
+        # Patient trying to spoof clinic role via user_metadata stays patient
+        patient_spoof = {
+            "id": "patient-1",
+            "user_metadata": {"role": "clinic", "clinic_id": 1},
+            "app_metadata": {},
+        }
+        with (
+            patch("agent.auth.verify_supabase_access_token", return_value=patient_spoof),
+            patch("agent.auth.get_supabase_client", return_value=db),
+        ):
+            p_ctx = verify_supabase_token("valid-jwt", settings, requested_role="doctor")
+        self.assertEqual(p_ctx.role, "patient")
+        self.assertIsNone(p_ctx.clinic_id)
+
+        # DB failure during profile/clinic lookup must fail closed (503), never fall back to user_metadata
+        class BrokenDb:
+            def table(self, name: str):
+                raise RuntimeError("transient connection reset")
+
+        with (
+            patch("agent.auth.verify_supabase_access_token", return_value=patient_spoof),
+            patch("agent.auth.get_supabase_client", return_value=BrokenDb()),
+        ):
+            with self.assertRaises(HTTPException) as ctx_err:
+                verify_supabase_token("valid-jwt", settings)
+            self.assertEqual(ctx_err.exception.status_code, 503)
+
+    def test_conversation_store_invalid_uuid_and_transient_error_do_not_latch_sqlite(self) -> None:
+        db = _sample_supabase()
+        settings = Settings(
+            gemini_api_key="dummy-key",
+            gemini_model=DEFAULT_GEMINI_MODEL,
+            supabase_url="https://example.supabase.co",
+            supabase_key="dummy-key",
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = ConversationRepository(
+                settings,
+                supabase_client=db,
+                sqlite_path=Path(tmpdir) / "conv.db",
+            )
+            user = UserContext(user_id="patient-1", role="patient")
+            self.assertIsNone(repo.get_messages(user, "not-a-uuid"))
+            self.assertFalse(repo.delete_conversation(user, "not-a-uuid"))
+            self.assertEqual(repo.storage_backend, "supabase")
+
+            class TransientErrorSupabase:
+                def table(self, name: str):
+                    raise RuntimeError("connection timeout")
+
+            err_repo = ConversationRepository(
+                settings,
+                supabase_client=TransientErrorSupabase(),
+                sqlite_path=Path(tmpdir) / "conv2.db",
+            )
+            with self.assertRaises(RuntimeError):
+                err_repo.list_conversations(user)
+            self.assertEqual(err_repo.storage_backend, "supabase")
+
+    def test_normalize_period_id_rejects_false_substring_matches(self) -> None:
+        from agent.tools.common import normalize_period_id
+
+        self.assertEqual(normalize_period_id("am"), "morning")
+        self.assertEqual(normalize_period_id("الفترة الصباحية"), "morning")
+        self.assertEqual(normalize_period_id("night"), "night")
+        with self.assertRaises(ValueError):
+            normalize_period_id("ramadan")
+        with self.assertRaises(ValueError):
+            normalize_period_id("exam")
+
+    def test_financial_summary_validates_dates_and_blocks_nurse(self) -> None:
+        from unittest.mock import patch
+
+        db = _sample_supabase()
+        settings = Settings(
+            gemini_api_key="dummy-key",
+            gemini_model=DEFAULT_GEMINI_MODEL,
+            supabase_url="https://example.supabase.co",
+            supabase_key="dummy-key",
+            allow_dev_auth_headers=True,
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = ConversationRepository(
+                settings,
+                supabase_client=db,
+                sqlite_path=Path(tmpdir) / "conv.db",
+            )
+            app = create_app(
+                settings=settings,
+                conversation_repository=repo,
+                agent_factory=lambda user, history: MagicMock(),
+            )
+            client = TestClient(app)
+
+            nurse_resp = client.get(
+                "/financial-summary",
+                headers={
+                    "X-Dev-User-Id": "nurse-1",
+                    "X-Dev-Role": "nurse",
+                    "X-Dev-Clinic-Id": "1",
+                },
+            )
+            self.assertEqual(nurse_resp.status_code, 403)
+
+            clinic_headers = {
+                "X-Dev-User-Id": "owner-1",
+                "X-Dev-Role": "clinic",
+                "X-Dev-Clinic-Id": "1",
+            }
+            bad_fmt = client.get(
+                "/financial-summary?date_from=not-a-date&date_to=2026-12-20",
+                headers=clinic_headers,
+            )
+            self.assertEqual(bad_fmt.status_code, 400)
+
+            inverted = client.get(
+                "/financial-summary?date_from=2026-12-20&date_to=2026-12-10",
+                headers=clinic_headers,
+            )
+            self.assertEqual(inverted.status_code, 400)
+
+            today = _today_iso()
+            with patch("agent.tools.common.get_supabase_client", return_value=db):
+                ok_resp = client.get(
+                    f"/financial-summary?date_from={today}&date_to={today}",
+                    headers=clinic_headers,
+                )
+            self.assertEqual(ok_resp.status_code, 200)
+            payload = ok_resp.json()
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["totals"]["total_income"], 350.0)
 
 
 if __name__ == "__main__":

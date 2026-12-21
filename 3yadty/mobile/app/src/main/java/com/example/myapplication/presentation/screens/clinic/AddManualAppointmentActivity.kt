@@ -25,7 +25,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import com.example.myapplication.data.repository.ClinicAppointmentsMockRepository
 import com.example.myapplication.data.repository.SupabaseDataRepository
-import com.example.myapplication.data.repository.ClinicWorkingHoursMockRepository
 import com.example.myapplication.ui.theme.MyApplicationTheme
 import com.example.myapplication.core.InputValidation
 import java.text.SimpleDateFormat

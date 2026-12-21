@@ -10,6 +10,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import com.example.myapplication.data.repository.SupabaseDataRepository
+import com.example.myapplication.data.repository.AppointmentSource
 import com.example.myapplication.data.repository.AppointmentStatus
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
@@ -168,7 +169,7 @@ private fun AppointmentDetailsScreen(
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
                     DetailRow("موعد الزيارة", listOf(current.appointmentDate, current.time).filter { it.isNotBlank() }.joinToString(" • ").ifBlank { current.time })
-                    DetailRow("نوع الحجز", if (current.source.equals("manual", true)) "حجز يدوي من العيادة" else "حجز عبر تطبيق المريض")
+                    DetailRow("نوع الحجز", if (current.sourceCode == AppointmentSource.DIRECT.code) "حجز يدوي من العيادة" else "حجز عبر تطبيق المريض")
                     DetailRow("رقم الدور", "#${current.queueNumber}")
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     DetailRow("سعر الكشف", if (current.price.isBlank()) "غير محدد" else "${current.price} ج.م")
@@ -186,14 +187,19 @@ private fun AppointmentDetailsScreen(
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("سجل حالة الموعد", style = MaterialTheme.typography.titleMedium)
                     TimelineItem("تم إنشاء الحجز", true, "تم تسجيل بيانات الموعد")
-                    TimelineItem("تأكيد بيانات الحجز", current.status != "حجز مباشر", "مصدر الحجز: ${current.source}")
+                    TimelineItem("تأكيد بيانات الحجز", current.status != AppointmentStatus.CANCELLED.label, "مصدر الحجز: ${current.source}")
                     TimelineItem(
                         when (current.status) {
-                            "تم تسجيل الحضور", "مكتمل" -> "تم تسجيل حضور المريض"
-                            "ملغي" -> "تم إلغاء الموعد"
+                            AppointmentStatus.CHECKED_IN.label, AppointmentStatus.IN_PROGRESS.label, AppointmentStatus.COMPLETED.label -> "تم تسجيل حضور المريض"
+                            AppointmentStatus.CANCELLED.label -> "تم إلغاء الموعد"
                             else -> "في انتظار حضور المريض"
                         },
-                        current.status == "تم تسجيل الحضور" || current.status == "مكتمل" || current.status == "ملغي",
+                        current.status in listOf(
+                            AppointmentStatus.CHECKED_IN.label,
+                            AppointmentStatus.IN_PROGRESS.label,
+                            AppointmentStatus.COMPLETED.label,
+                            AppointmentStatus.CANCELLED.label
+                        ),
                         current.status
                     )
                 }

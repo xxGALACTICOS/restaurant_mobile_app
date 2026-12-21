@@ -4,7 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import com.example.myapplication.presentation.viewmodels.patient.PatientDataViewModel
 import com.example.myapplication.data.repository.PatientRepositories
-import com.example.myapplication.data.remote.SupabaseRuntime
+import com.example.myapplication.data.repository.SupabaseAuthRepository
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import android.widget.Toast
@@ -53,7 +53,7 @@ class PatientProfileActivity : ComponentActivity() {
                         startActivity(intent)
                     } else Toast.makeText(this, "الخاصية غير متاحة حالياً في قاعدة البيانات الحالية.", Toast.LENGTH_SHORT).show()
                 }, onLogout = {
-                    SupabaseRuntime.store.clear()
+                    SupabaseAuthRepository.clearLocalSession()
                     startActivity(Intent(this, LoginActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
                 })
             }

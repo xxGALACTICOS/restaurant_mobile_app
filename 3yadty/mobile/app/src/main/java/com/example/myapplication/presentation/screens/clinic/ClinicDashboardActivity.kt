@@ -73,7 +73,7 @@ class ClinicDashboardActivity : ComponentActivity() {
                         "قائمة المرضى", "المرضى" -> {
                             startActivity(Intent(this, PatientsListActivity::class.java))
                         }
-                        "إدارة الدور المباشر", "إدارة الدور" -> {
+                        "إدارة الدور المباشر", "إدارة الدور", "الانتظار" -> {
                             startActivity(Intent(this, LiveQueueManagementActivity::class.java))
                         }
                         "إضافة حجز", "إضافة موعد" -> {

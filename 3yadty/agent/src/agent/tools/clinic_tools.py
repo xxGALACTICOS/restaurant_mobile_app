@@ -929,25 +929,47 @@ def _build_clinic_tool_map(ctx: ToolContext) -> dict[str, Callable[..., dict[str
                 for a in day_appts
                 if str(a.get("status") or "").lower() in ACTIVE_APPOINTMENT_STATUSES
             ]
+            non_active_nums = {
+                int(a.get("queue_number") or 0)
+                for a in day_appts
+                if str(a.get("status") or "").lower() not in ACTIVE_APPOINTMENT_STATUSES
+                and int(a.get("queue_number") or 0) > 0
+            }
             target_id = str(target["id"])
             others = [a for a in active if str(a["id"]) != target_id]
             target_idx = min(int(new_queue_number) - 1, len(others))
             reordered = others[:target_idx] + [target] + others[target_idx:]
 
+            # Preserve existing active queue slots and never collide with completed/cancelled slots.
+            slots = sorted(
+                {
+                    int(a.get("queue_number") or 0)
+                    for a in active
+                    if int(a.get("queue_number") or 0) > 0
+                    and int(a.get("queue_number") or 0) not in non_active_nums
+                }
+            )
+            candidate = 1
+            while len(slots) < len(reordered):
+                if candidate not in non_active_nums and candidate not in slots:
+                    slots.append(candidate)
+                candidate += 1
+            slots.sort()
+
             updated_queue: list[dict[str, Any]] = []
-            for pos, entry in enumerate(reordered, start=1):
-                db.table(APPOINTMENTS_TABLE).update({"queue_number": pos}).eq(
+            for slot, entry in zip(slots, reordered):
+                db.table(APPOINTMENTS_TABLE).update({"queue_number": slot}).eq(
                     "id", entry["id"]
                 ).eq("clinic_id", cid).execute()
                 merged = dict(entry)
-                merged["queue_number"] = pos
+                merged["queue_number"] = slot
                 updated_queue.append(merged)
 
             return {
                 "ok": True,
                 "moved_appointment_id": target_id,
                 "date": day,
-                "new_queue_number": target_idx + 1,
+                "new_queue_number": slots[target_idx],
                 "queue": updated_queue,
             }
         except Exception as exc:
@@ -1742,6 +1764,7 @@ def _build_clinic_tool_map(ctx: ToolContext) -> dict[str, Callable[..., dict[str
                     profs = (
                         db.table(PROFILES_TABLE)
                         .select("id, full_name")
+                        .in_("id", sorted(patient_ids))
                         .execute()
                         .data
                         or []

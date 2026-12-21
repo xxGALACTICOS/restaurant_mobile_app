@@ -94,15 +94,12 @@ def verify_supabase_token(
             detail="Invalid Supabase token: missing user id.",
         )
 
-    user_meta = claims.get("user_metadata") or {}
+    # Never trust self-writable `user_metadata` for role or tenant clinic_id.
+    # Only server-controlled `app_metadata` may act as fallback when DB lookup has no row.
     app_meta = claims.get("app_metadata") or {}
 
-    raw_role = app_meta.get("role") or user_meta.get("role")
-    clinic_id_raw = (
-        app_meta.get("clinic_id")
-        or user_meta.get("clinic_id")
-        or user_meta.get("clinicId")
-    )
+    raw_role = app_meta.get("role")
+    clinic_id_raw: Any = None
 
     # Resolve authoritative role from `profiles` and clinic ownership from `clinics`.
     try:
@@ -118,21 +115,28 @@ def verify_supabase_token(
         if prof_rows and prof_rows[0].get("role"):
             raw_role = prof_rows[0]["role"]
 
-        if clinic_id_raw is None:
-            clinic_resp = (
-                client.table("clinics")
-                .select("id")
-                .eq("owner_id", uid)
-                .limit(1)
-                .execute()
-            )
-            clinic_rows = clinic_resp.data or []
-            if clinic_rows and clinic_rows[0].get("id") is not None:
-                clinic_id_raw = clinic_rows[0]["id"]
-                if not raw_role:
-                    raw_role = "clinic"
-    except Exception:
-        pass
+        clinic_resp = (
+            client.table("clinics")
+            .select("id")
+            .eq("owner_id", uid)
+            .limit(1)
+            .execute()
+        )
+        clinic_rows = clinic_resp.data or []
+        if clinic_rows and clinic_rows[0].get("id") is not None:
+            clinic_id_raw = clinic_rows[0]["id"]
+            if not raw_role:
+                raw_role = "clinic"
+        elif app_meta.get("clinic_id") is not None:
+            # Allow server-assigned staff (e.g. nurse) clinic scope via admin app_metadata only.
+            clinic_id_raw = app_meta.get("clinic_id")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to verify user profile and clinic permissions.",
+        ) from exc
 
     role = _parse_role(raw_role)
     # Clinic owners / doctors may switch between staff assistant modes

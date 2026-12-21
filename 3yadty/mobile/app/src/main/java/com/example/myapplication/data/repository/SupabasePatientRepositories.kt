@@ -29,6 +29,18 @@ object SupabasePatientStore {
     val profileEmail = mutableStateOf("")
     val profileImage = mutableStateOf<String?>(null)
 
+    fun clear() {
+        clinics.clear()
+        bookings.clear()
+        favorites.clear()
+        reviews.clear()
+        reviewedReferences.clear()
+        profileName.value = ""
+        profilePhone.value = ""
+        profileEmail.value = ""
+        profileImage.value = null
+    }
+
     private fun userId() = SupabaseRuntime.store.userId()
         ?: throw IllegalStateException("سجّل الدخول أولاً.")
 

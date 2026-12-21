@@ -73,7 +73,6 @@ private fun ClinicSettingsScreen(
     var clinicName by remember { mutableStateOf("") }
     var doctorName by remember { mutableStateOf("") }
     var specialization by remember { mutableStateOf("") }
-    var description by remember { mutableStateOf("") }
     var price by remember { mutableStateOf("") }
     var duration by remember { mutableStateOf("10") }
     var phone by remember { mutableStateOf("") }
@@ -360,7 +359,6 @@ private fun ClinicSettingsScreen(
                         }
                     }
 
-                    SettingsField("وصف العيادة", description, { description = it }, minLines = 2)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Column(Modifier.weight(1f)) {
                             SettingsField(
@@ -370,7 +368,7 @@ private fun ClinicSettingsScreen(
                         }
                         Column(Modifier.weight(1f)) {
                             SettingsField(
-                                "مدة الكشف (دقيقة)", duration, { duration = it },
+                                "مدة الكشف (دقيقة)", duration, { duration = it }, durationError,
                                 keyboardType = KeyboardType.Number
                             )
                         }
@@ -379,7 +377,7 @@ private fun ClinicSettingsScreen(
                         keyboardType = KeyboardType.Phone)
                     SettingsField("البريد الإلكتروني", email, { email = it },
                         keyboardType = KeyboardType.Email)
-                    SettingsField("عنوان العيادة", address, { address = it })
+                    SettingsField("عنوان العيادة", address, { address = it }, addressError)
                     OutlinedButton(
                         onClick = { showMapPicker = true },
                         modifier = Modifier.fillMaxWidth(),

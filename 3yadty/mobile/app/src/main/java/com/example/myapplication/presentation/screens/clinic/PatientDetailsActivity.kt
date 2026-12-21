@@ -232,10 +232,24 @@ private fun PatientStatCard(title: String, value: String, modifier: Modifier) {
 
 @Composable
 private fun PatientStatus(status: String) {
-    val background = if (status == "مكتمل") Color(0xFFDCFCE7) else Color(0xFFFEF3C7)
-    val foreground = if (status == "مكتمل") Color(0xFF166534) else Color(0xFF92400E)
+    val normalized = status.trim().lowercase()
+    val label = when (normalized) {
+        "completed", "مكتمل" -> "مكتمل"
+        "checked_in", "تم تسجيل الحضور" -> "تم تسجيل الحضور"
+        "in_progress", "جاري الكشف" -> "جاري الكشف"
+        "confirmed", "مؤكد" -> "مؤكد"
+        "pending", "في الانتظار" -> "في الانتظار"
+        "skipped", "تم تخطي الدور" -> "تم تخطي الدور"
+        "cancelled", "ملغي" -> "ملغي"
+        else -> status.ifBlank { "في الانتظار" }
+    }
+    val (background, foreground) = when (label) {
+        "مكتمل", "تم تسجيل الحضور", "مؤكد" -> Color(0xFFDCFCE7) to Color(0xFF166534)
+        "ملغي" -> Color(0xFFFEE2E2) to Color(0xFF991B1B)
+        else -> Color(0xFFFEF3C7) to Color(0xFF92400E)
+    }
     Surface(color = background, shape = RoundedCornerShape(50)) {
-        Text(status, Modifier.padding(horizontal = 10.dp, vertical = 5.dp), color = foreground,
+        Text(label, Modifier.padding(horizontal = 10.dp, vertical = 5.dp), color = foreground,
             style = MaterialTheme.typography.labelSmall)
     }
 }

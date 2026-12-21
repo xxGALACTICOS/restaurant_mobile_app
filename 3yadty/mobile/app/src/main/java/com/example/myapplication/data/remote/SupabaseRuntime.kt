@@ -2,6 +2,8 @@ package com.example.myapplication.data.remote
 
 import android.content.Context
 import com.example.myapplication.BuildConfig
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
@@ -9,6 +11,7 @@ import retrofit2.converter.gson.GsonConverterFactory
 
 object SupabaseRuntime {
     @Volatile private var initialized = false
+    private val refreshMutex = Mutex()
     lateinit var api: SupabaseApi
         private set
     lateinit var store: SessionStore
@@ -25,11 +28,18 @@ object SupabaseRuntime {
         }
         store = SessionStore(context.applicationContext)
         val client = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
-            val request = chain.request().newBuilder()
+            val original = chain.request()
+            val path = original.url.encodedPath
+            val isUnauthEndpoint = path.endsWith("/auth/v1/token") ||
+                path.endsWith("/auth/v1/signup") ||
+                path.endsWith("/auth/v1/recover")
+            val request = original.newBuilder()
                 .header("apikey", BuildConfig.SUPABASE_PUBLISHABLE_KEY)
                 .header("Accept", "application/json")
-            store.accessToken()?.takeIf { it.isNotBlank() }?.let {
-                request.header("Authorization", "Bearer $it")
+            if (!isUnauthEndpoint) {
+                store.accessToken()?.takeIf { it.isNotBlank() }?.let {
+                    request.header("Authorization", "Bearer $it")
+                }
             }
             chain.proceed(request.build())
         }).build()
@@ -43,26 +53,34 @@ object SupabaseRuntime {
 
     suspend fun refreshSessionIfNeeded() {
         if (!::store.isInitialized || !store.isExpired()) return
-        val refreshToken = store.refreshToken()
-        if (refreshToken.isNullOrBlank()) {
-            store.clear()
-            return
+        refreshMutex.withLock {
+            if (!store.isExpired()) return
+            val refreshToken = store.refreshToken()
+            if (refreshToken.isNullOrBlank()) {
+                store.clear()
+                return
+            }
+            val response = api.refresh(mapOf("refresh_token" to refreshToken))
+            if (!response.isSuccessful) {
+                store.clear()
+                throw IllegalStateException("انتهت جلسة الدخول. سجّل الدخول مرة أخرى.")
+            }
+            val auth = response.body() ?: run {
+                store.clear()
+                throw IllegalStateException("تعذر تجديد جلسة الدخول.")
+            }
+            val token = auth.accessToken ?: run {
+                store.clear()
+                throw IllegalStateException("تعذر تجديد جلسة الدخول.")
+            }
+            store.save(
+                token,
+                auth.refreshToken ?: refreshToken,
+                auth.user?.id ?: store.userId(),
+                auth.user?.email ?: store.email(),
+                auth.expiresIn
+            )
         }
-        val response = api.refresh(mapOf("refresh_token" to refreshToken))
-        if (!response.isSuccessful) {
-            store.clear()
-            throw IllegalStateException("انتهت جلسة الدخول. سجّل الدخول مرة أخرى.")
-        }
-        val auth = response.body() ?: run {
-            store.clear()
-            throw IllegalStateException("تعذر تجديد جلسة الدخول.")
-        }
-        val token = auth.accessToken ?: run {
-            store.clear()
-            throw IllegalStateException("تعذر تجديد جلسة الدخول.")
-        }
-        store.save(token, auth.refreshToken ?: refreshToken, auth.user?.id ?: store.userId(),
-            auth.user?.email ?: store.email(), auth.expiresIn)
     }
 }
 class SessionStore(context: Context) {
@@ -82,7 +100,11 @@ class SessionStore(context: Context) {
             .apply {
                 if (userId != null) putString("user_id", userId)
                 if (email != null) putString("email", email)
-                if (expiresIn != null) putLong("expires_at", System.currentTimeMillis() + expiresIn * 1000L)
+                if (expiresIn != null) {
+                    putLong("expires_at", System.currentTimeMillis() + expiresIn * 1000L)
+                } else {
+                    remove("expires_at")
+                }
             }
             .apply()
     }

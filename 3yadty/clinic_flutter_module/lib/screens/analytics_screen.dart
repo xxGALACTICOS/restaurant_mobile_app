@@ -95,6 +95,17 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
             ?.map((value) => value is num ? value.toInt() : 0)
             .toList() ??
         const <int>[];
+    final hourlyLabels =
+        (data['hourlyLabels'] as List<dynamic>?)
+            ?.map((value) => value.toString())
+            .toList() ??
+        const <String>[];
+
+    Color growthColor(dynamic value) {
+      if (value is! num) return ClinicTheme.muted;
+      if (value < 0) return ClinicTheme.error;
+      return ClinicTheme.success;
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -143,7 +154,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                     note: _loading
                         ? 'جارٍ تحميل البيانات'
                         : _percent(data['appointmentGrowthPercent']),
-                    noteColor: ClinicTheme.success,
+                    noteColor: growthColor(data['appointmentGrowthPercent']),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -176,7 +187,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                         ? 'جارٍ تحميل البيانات'
                         : _percent(data['netProfitGrowthPercent']),
                     valueColor: ClinicTheme.success,
-                    noteColor: ClinicTheme.success,
+                    noteColor: growthColor(data['netProfitGrowthPercent']),
                   ),
                 ),
               ],
@@ -184,6 +195,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
             const SizedBox(height: 16),
             _PeakHoursCard(
               counts: hourly,
+              labels: hourlyLabels,
               peakLabel: data['peakHoursLabel']?.toString() ?? 'لا توجد بيانات',
             ),
             const SizedBox(height: 16),
@@ -273,17 +285,23 @@ class _MetricCard extends StatelessWidget {
 }
 
 class _PeakHoursCard extends StatelessWidget {
-  const _PeakHoursCard({required this.counts, required this.peakLabel});
+  const _PeakHoursCard({
+    required this.counts,
+    required this.peakLabel,
+    this.labels = const [],
+  });
 
   final List<int> counts;
   final String peakLabel;
+  final List<String> labels;
 
-  static const List<String> _hours = ['2م', '3م', '4م', '5م', '6م', '7م'];
+  static const List<String> _defaultHours = ['2م', '3م', '4م', '5م', '6م', '7م'];
 
   @override
   Widget build(BuildContext context) {
+    final hourLabels = labels.length == 6 ? labels : _defaultHours;
     final values = List<int>.generate(
-      6,
+      hourLabels.length,
       (index) => index < counts.length ? counts[index] : 0,
     );
     final maximum = values.fold<int>(
@@ -371,7 +389,7 @@ class _PeakHoursCard extends StatelessWidget {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        _hours[index],
+                        hourLabels[index],
                         style: TextStyle(
                           color: isPeak
                               ? ClinicTheme.onPrimaryContainer

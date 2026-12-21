@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.myapplication.data.repository.AppointmentStatus
 import com.example.myapplication.data.repository.ClinicAppointment
 import com.example.myapplication.data.repository.ClinicAppointmentsMockRepository
 import com.example.myapplication.data.repository.SupabaseDataRepository
@@ -325,9 +326,13 @@ private fun AppointmentCard(
     onCancel: () -> Unit
 ) {
     val badgeTone = when (appointment.status) {
-        "حجز تطبيق", "مكتمل", "تم تسجيل الحضور" -> BadgeTone.Success
-        "حجز مباشر" -> BadgeTone.Warning
-        "ملغي" -> BadgeTone.Neutral
+        AppointmentStatus.COMPLETED.label,
+        AppointmentStatus.CHECKED_IN.label,
+        AppointmentStatus.CONFIRMED.label -> BadgeTone.Success
+        AppointmentStatus.PENDING.label,
+        AppointmentStatus.IN_PROGRESS.label,
+        AppointmentStatus.SKIPPED.label -> BadgeTone.Warning
+        AppointmentStatus.CANCELLED.label -> BadgeTone.Neutral
         else -> BadgeTone.Neutral
     }
 
