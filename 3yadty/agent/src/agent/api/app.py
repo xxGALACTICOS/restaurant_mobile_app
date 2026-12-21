@@ -185,7 +185,8 @@ def create_app(
         user: UserContext = Depends(get_current_user),
     ) -> SessionsListResponse:
         store: SessionStore = request.app.state.sessions
-        rows = store.list_sessions(user, role=role or user.role, limit=limit)
+        effective_role = user.role if user.role == "patient" else (role or user.role)
+        rows = store.list_sessions(user, role=effective_role, limit=limit)
         summaries = [
             ConversationSummary(
                 session_id=str(r.get("id") or ""),

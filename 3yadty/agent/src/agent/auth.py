@@ -61,7 +61,12 @@ def _parse_optional_clinic_id(raw: Any) -> int | None:
         ) from exc
 
 
-def verify_supabase_token(token: str, settings: Settings) -> UserContext:
+def verify_supabase_token(
+    token: str,
+    settings: Settings,
+    *,
+    requested_role: str | None = None,
+) -> UserContext:
     """Verify a Supabase JWT and resolve the caller's role and clinic scope."""
     try:
         claims = verify_supabase_access_token(token, settings)
@@ -130,6 +135,14 @@ def verify_supabase_token(token: str, settings: Settings) -> UserContext:
         pass
 
     role = _parse_role(raw_role)
+    # Clinic owners / doctors may switch between staff assistant modes
+    # (clinic / doctor / nurse) within their own verified clinic scope.
+    # Patients are strictly locked to the patient role.
+    if role in {"clinic", "doctor"} and requested_role:
+        normalized_req = requested_role.strip().lower()
+        if normalized_req in {"clinic", "doctor", "nurse"}:
+            role = normalized_req  # type: ignore[assignment]
+
     resolved_clinic_id = _parse_optional_clinic_id(clinic_id_raw)
 
     return UserContext(
@@ -143,6 +156,7 @@ def verify_supabase_token(token: str, settings: Settings) -> UserContext:
 def get_current_user(
     request: Request,
     authorization: str | None = Header(default=None),
+    x_agent_role: str | None = Header(default=None, alias="X-Agent-Role"),
     x_dev_user_id: str | None = Header(default=None, alias="X-Dev-User-Id"),
     x_dev_role: str | None = Header(default=None, alias="X-Dev-Role"),
     x_dev_clinic_id: str | None = Header(default=None, alias="X-Dev-Clinic-Id"),
@@ -157,7 +171,7 @@ def get_current_user(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Empty Bearer token.",
             )
-        return verify_supabase_token(token, settings)
+        return verify_supabase_token(token, settings, requested_role=x_agent_role)
 
     if settings.allow_dev_auth_headers and x_dev_user_id and x_dev_role:
         uid = x_dev_user_id.strip()
