@@ -5,10 +5,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.myapplication.data.repository.SupabaseAuthRepository
 import com.example.myapplication.core.InputValidation
+import com.example.myapplication.domain.repository.AuthRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-class ClinicRegistrationViewModel : ViewModel() {
+class ClinicRegistrationViewModel(
+    private val repository: AuthRepository = SupabaseAuthRepository
+) : ViewModel() {
     var clinicName by mutableStateOf("")
     var doctorName by mutableStateOf("")
     var phone by mutableStateOf("")
@@ -58,7 +61,7 @@ class ClinicRegistrationViewModel : ViewModel() {
         successMessage = null
         viewModelScope.launch {
             try {
-                val registrationMessage = SupabaseAuthRepository.registerClinic(
+                val registrationMessage = repository.registerClinic(
                     clinicName.trim(), doctorName.trim(), specialization.trim(), phone.trim(), email.trim(), address.trim(),
                     price.toDouble(), selectedLatitude, selectedLongitude, password
                 )

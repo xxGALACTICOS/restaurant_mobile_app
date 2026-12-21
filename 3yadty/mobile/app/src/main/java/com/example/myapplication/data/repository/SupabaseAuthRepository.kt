@@ -54,10 +54,10 @@ object SupabaseAuthRepository : AuthRepository {
         }
     }
 
-    suspend fun registerPatient(name: String, phone: String, email: String, password: String): String =
+    override suspend fun registerPatient(name: String, phone: String, email: String, password: String): String =
         registerAccount(name, phone, email, password, "patient")
 
-    suspend fun registerClinic(
+    override suspend fun registerClinic(
         clinicName: String,
         doctorName: String,
         specialty: String,
@@ -207,7 +207,7 @@ object SupabaseAuthRepository : AuthRepository {
         }
     }
 
-    suspend fun sendPasswordRecovery(email: String) = withContext(Dispatchers.IO) {
+    override suspend fun sendPasswordRecovery(email: String) = withContext(Dispatchers.IO) {
         val response = SupabaseRuntime.api.recover(mapOf("email" to email.trim()))
         if (!response.isSuccessful) throw IllegalStateException(readableError(response.code(), response.errorBody()?.string()))
     }

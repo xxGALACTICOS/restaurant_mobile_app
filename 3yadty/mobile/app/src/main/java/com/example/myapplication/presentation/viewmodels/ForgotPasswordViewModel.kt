@@ -5,10 +5,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.myapplication.data.repository.SupabaseAuthRepository
 import com.example.myapplication.core.InputValidation
+import com.example.myapplication.domain.repository.AuthRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-class ForgotPasswordViewModel : ViewModel() {
+class ForgotPasswordViewModel(
+    private val repository: AuthRepository = SupabaseAuthRepository
+) : ViewModel() {
     var email by mutableStateOf("")
     var loading by mutableStateOf(false)
         private set
@@ -28,7 +31,7 @@ class ForgotPasswordViewModel : ViewModel() {
         error = null
         viewModelScope.launch {
             try {
-                SupabaseAuthRepository.sendPasswordRecovery(value)
+                repository.sendPasswordRecovery(value)
                 sent = true
             } catch (e: CancellationException) {
                 throw e
