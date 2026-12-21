@@ -1,6 +1,7 @@
 package com.example.myapplication.presentation.screens.clinic
 
 import android.app.TimePickerDialog
+import android.content.Context
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -23,20 +24,108 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.myapplication.ui.theme.MyApplicationTheme
-import com.example.myapplication.core.InputValidation
-import java.util.Calendar
 
 private val HoursPrimary = Color(0xFF0D9488)
 private val HoursBackground = Color(0xFFF6F8FC)
 private val HoursBorder = Color(0xFFE2E8F0)
 private val HoursMuted = Color(0xFF64748B)
 
-private data class ClinicDay(
+
+private data class ClinicWorkingDay(
     val name: String,
     val enabled: Boolean,
     val start: String,
     val end: String
 )
+
+private object ClinicWorkingHoursActivityHelpers {
+    private val dayNames = listOf("السبت", "الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة")
+
+    fun defaultDays() = dayNames.mapIndexed { index, name ->
+        ClinicWorkingDay(name, index != 6, "13:00", if (index == 5) "20:00" else "22:00")
+    }
+
+    fun mapWorkingDays(rows: List<Map<String, Any?>>): List<ClinicWorkingDay> {
+        val defaults = defaultDays().toMutableList()
+        rows.forEach { row ->
+            val index = (row["weekday"] as? Number)?.toInt() ?: return@forEach
+            if (index in defaults.indices) {
+                defaults[index] = defaults[index].copy(
+                    enabled = row["enabled"] as? Boolean ?: defaults[index].enabled,
+                    start = row["start_time"]?.toString()?.take(5) ?: defaults[index].start,
+                    end = row["end_time"]?.toString()?.take(5) ?: defaults[index].end
+                )
+            }
+        }
+        return defaults
+    }
+
+    private fun minutes(value: String): Int? {
+        val parts = value.split(":")
+        if (parts.size != 2) return null
+        val hour = parts[0].toIntOrNull() ?: return null
+        val minute = parts[1].toIntOrNull() ?: return null
+        if (hour !in 0..23 || minute !in 0..59) return null
+        return hour * 60 + minute
+    }
+
+    fun isValidSchedule(days: List<ClinicWorkingDay>, dailyLimit: String, breakStart: String, breakEnd: String): Boolean {
+        val limit = dailyLimit.toIntOrNull() ?: return false
+        if (limit !in 1..200) return false
+        val breakFrom = minutes(breakStart) ?: return false
+        val breakTo = minutes(breakEnd) ?: return false
+        if (breakFrom >= breakTo) return false
+        return days.all { day ->
+            if (!day.enabled) true
+            else {
+                val start = minutes(day.start)
+                val end = minutes(day.end)
+                start != null && end != null && start < end
+            }
+        }
+    }
+
+    fun toSupabasePayload(days: List<ClinicWorkingDay>): List<Map<String, Any>> =
+        days.mapIndexed { index, day ->
+            mapOf(
+                "weekday" to index,
+                "enabled" to day.enabled,
+                "start_time" to day.start,
+                "end_time" to day.end
+            )
+        }
+
+    fun saveToPreferences(
+        context: Context,
+        days: List<ClinicWorkingDay>,
+        temporaryClosure: Boolean,
+        dailyLimit: Int,
+        breakStart: String,
+        breakEnd: String
+    ) {
+        val prefs = context.getSharedPreferences("clinic_working_hours_mock", Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+            .putBoolean("temporary_closure", temporaryClosure)
+            .putInt("daily_limit", dailyLimit)
+            .putString("break_start", breakStart)
+            .putString("break_end", breakEnd)
+        days.forEachIndexed { index, day ->
+            editor.putBoolean("day_${index}_enabled", day.enabled)
+                .putString("day_${index}_start", day.start)
+                .putString("day_${index}_end", day.end)
+        }
+        editor.apply()
+    }
+
+    fun displayTime(value: String): String {
+        val time = minutes(value) ?: return value
+        val hour = time / 60
+        val minute = time % 60
+        val displayHour = when (hour % 12) { 0 -> 12; else -> hour % 12 }
+        val suffix = if (hour < 12) "ص" else "م"
+        return String.format(java.util.Locale.US, "%02d:%02d %s", displayHour, minute, suffix)
+    }
+}
 
 class ClinicWorkingHoursActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -54,21 +143,18 @@ class ClinicWorkingHoursActivity : ComponentActivity() {
 private fun ClinicWorkingHoursScreen(onBack: () -> Unit, onSaved: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val dayNames = listOf("السبت", "الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة")
     var clinicId by remember { mutableStateOf<Long?>(null) }
     var loading by remember { mutableStateOf(false) }
     var loaded by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
-    var days by remember { mutableStateOf(dayNames.mapIndexed { index, name ->
-        ClinicDay(name, index != 6, "13:00", if (index == 5) "20:00" else "22:00")
-    }) }
+    var days by remember { mutableStateOf(ClinicWorkingHoursActivityHelpers.defaultDays()) }
     var temporaryClosure by remember { mutableStateOf(false) }
     var dailyLimit by remember { mutableStateOf("25") }
     var breakStart by remember { mutableStateOf("18:00") }
     var breakEnd by remember { mutableStateOf("18:30") }
 
     LaunchedEffect(Unit) {
-        runCatching {
+        val loadResult = runCatching {
             val id = SupabaseDataRepository.currentClinicId()
             clinicId = id
             SupabaseDataRepository.clinicSettings(id)?.let { settings ->
@@ -77,17 +163,20 @@ private fun ClinicWorkingHoursScreen(onBack: () -> Unit, onSaved: () -> Unit) {
                 breakStart = settings["break_start"]?.toString()?.take(5) ?: "18:00"
                 breakEnd = settings["break_end"]?.toString()?.take(5) ?: "18:30"
             }
-            val hours = SupabaseDataRepository.workingHours(id).associateBy {
-                (it["weekday"] as? Number)?.toInt() ?: it["weekday"]?.toString()?.toIntOrNull() ?: -1
-            }
-            days = dayNames.mapIndexed { index, name ->
-                val row = hours[index]
-                ClinicDay(name, row?.get("enabled") as? Boolean ?: (index != 6),
-                    row?.get("start_time")?.toString()?.take(5) ?: "13:00",
-                    row?.get("end_time")?.toString()?.take(5) ?: if (index == 5) "20:00" else "22:00")
-            }
-        }.onFailure { saveError = it.message ?: "تعذر تحميل مواعيد العمل." }
-        loaded = true
+            val hours = SupabaseDataRepository.workingHours(id)
+            days = ClinicWorkingHoursActivityHelpers.mapWorkingDays(hours)
+
+            ClinicWorkingHoursActivityHelpers.saveToPreferences(
+                context = context,
+                days = days,
+                temporaryClosure = temporaryClosure,
+                dailyLimit = dailyLimit.toIntOrNull() ?: 25,
+                breakStart = breakStart,
+                breakEnd = breakEnd
+            )
+        }
+        loadResult.onFailure { saveError = it.message ?: "تعذر تحميل مواعيد العمل." }
+        loaded = loadResult.isSuccess
     }
 
     fun chooseTime(initial: String, onSelected: (String) -> Unit) {
@@ -103,15 +192,6 @@ private fun ClinicWorkingHoursScreen(onBack: () -> Unit, onSaved: () -> Unit) {
             minute,
             false
         ).show()
-    }
-
-    fun displayTime(value: String): String {
-        val parts = value.split(":")
-        val hour = (parts.getOrNull(0)?.toIntOrNull() ?: 0).coerceIn(0, 23)
-        val minute = (parts.getOrNull(1)?.toIntOrNull() ?: 0).coerceIn(0, 59)
-        val suffix = if (hour < 12) "ص" else "م"
-        val shownHour = when (val h = hour % 12) { 0 -> 12; else -> h }
-        return String.format(java.util.Locale.US, "%02d:%02d %s", shownHour, minute, suffix)
     }
 
     Scaffold(
@@ -146,35 +226,29 @@ private fun ClinicWorkingHoursScreen(onBack: () -> Unit, onSaved: () -> Unit) {
             ) {
                 Button(
                     onClick = {
-                        val limit = dailyLimit.toIntOrNull()
-                        val invalidBreak = !InputValidation.isValidTime(breakStart) ||
-                            !InputValidation.isValidTime(breakEnd) || breakStart >= breakEnd
-                        val invalidDay = days.any { day ->
-                            day.enabled && (
-                                !InputValidation.isValidTime(day.start) ||
-                                !InputValidation.isValidTime(day.end) ||
-                                day.start >= day.end
-                            )
-                        }
+                        val validSchedule = ClinicWorkingHoursActivityHelpers.isValidSchedule(
+                            days, dailyLimit, breakStart, breakEnd
+                        )
                         if (!loaded || clinicId == null) {
                             saveError = "تعذر تحميل بيانات العيادة. ارجع للشاشة وحاول تحميلها مرة أخرى."
-                        } else if (limit == null || limit !in 1..200 || invalidBreak || invalidDay) {
+                        } else if (!validSchedule) {
                             saveError = "راجع عدد الحجوزات، وتأكد أن وقت البداية قبل النهاية وأن فترة الراحة صحيحة."
                         } else {
                             loading = true
                             saveError = null
                             scope.launch {
                                 try {
-                                    val hoursPayload = days.mapIndexed { index, day ->
-                                        mapOf(
-                                            "weekday" to index,
-                                            "enabled" to day.enabled,
-                                            "start_time" to day.start,
-                                            "end_time" to day.end
-                                        )
-                                    }
+                                    val hoursPayload = ClinicWorkingHoursActivityHelpers.toSupabasePayload(days)
                                     SupabaseDataRepository.saveClinicSchedule(
-                                        hoursPayload, temporaryClosure, limit, breakStart, breakEnd
+                                        hoursPayload, temporaryClosure, dailyLimit.toInt(), breakStart, breakEnd
+                                    )
+                                    ClinicWorkingHoursActivityHelpers.saveToPreferences(
+                                        context = context,
+                                        days = days,
+                                        temporaryClosure = temporaryClosure,
+                                        dailyLimit = dailyLimit.toInt(),
+                                        breakStart = breakStart,
+                                        breakEnd = breakEnd
                                     )
                                     Toast.makeText(context, "تم حفظ جدول العمل بنجاح.", Toast.LENGTH_SHORT).show()
                                     onSaved()
@@ -235,11 +309,11 @@ private fun ClinicWorkingHoursScreen(onBack: () -> Unit, onSaved: () -> Unit) {
                         OutlinedButton(
                             onClick = { chooseTime(breakStart) { breakStart = it } },
                             modifier = Modifier.weight(1f)
-                        ) { Text(displayTime(breakStart)) }
+                        ) { Text(ClinicWorkingHoursActivityHelpers.displayTime(breakStart)) }
                         OutlinedButton(
                             onClick = { chooseTime(breakEnd) { breakEnd = it } },
                             modifier = Modifier.weight(1f)
-                        ) { Text(displayTime(breakEnd)) }
+                        ) { Text(ClinicWorkingHoursActivityHelpers.displayTime(breakEnd)) }
                     }
                 }
             }
@@ -268,7 +342,7 @@ private fun ClinicWorkingHoursScreen(onBack: () -> Unit, onSaved: () -> Unit) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(day.name, fontWeight = FontWeight.SemiBold, color = Color(0xFF0F172A))
                                 Text(
-                                    if (day.enabled) "${displayTime(day.start)} – ${displayTime(day.end)}"
+                                    if (day.enabled) "${ClinicWorkingHoursActivityHelpers.displayTime(day.start)} – ${ClinicWorkingHoursActivityHelpers.displayTime(day.end)}"
                                     else "إجازة أسبوعية",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (day.enabled) HoursPrimary else HoursMuted
