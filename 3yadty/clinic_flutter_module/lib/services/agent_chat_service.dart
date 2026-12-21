@@ -342,6 +342,45 @@ class HttpAgentChatClient implements AgentChatClient {
     return trimmed;
   }
 
+  Future<Map<String, dynamic>> fetchFinancialSummary({
+    required AgentConfig config,
+    required String dateFrom,
+    required String dateTo,
+  }) async {
+    final ownsClient = _httpClient == null;
+    final client = _createClient();
+    try {
+      final uri = Uri.parse(
+        '${_normalizedBase(config.baseUrl)}/financial-summary',
+      ).replace(queryParameters: {
+        'date_from': dateFrom,
+        'date_to': dateTo,
+      });
+      final request = await client.getUrl(uri);
+      config
+          .buildHeaders(accept: 'application/json')
+          .forEach(request.headers.set);
+      final response = await request.close();
+      final body = await response.transform(utf8.decoder).join();
+      final decoded = jsonDecode(body);
+      if (response.statusCode != HttpStatus.ok ||
+          decoded is! Map<String, dynamic> ||
+          decoded['ok'] != true) {
+        final detail = decoded is Map ? decoded['detail'] : null;
+        throw HttpException(
+          detail?.toString() ?? 'تعذر تحميل الملخص المالي.',
+        );
+      }
+      final totals = decoded['totals'];
+      if (totals is! Map<String, dynamic>) {
+        throw const FormatException('استجابة الملخص المالي غير صحيحة.');
+      }
+      return totals;
+    } finally {
+      if (ownsClient) client.close(force: false);
+    }
+  }
+
   @override
   Stream<AgentStreamEvent> streamChat({
     required String message,

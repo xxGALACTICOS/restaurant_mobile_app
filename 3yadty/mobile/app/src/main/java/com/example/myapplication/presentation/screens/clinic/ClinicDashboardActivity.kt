@@ -1,11 +1,16 @@
 package com.example.myapplication.presentation.screens.clinic
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
+import com.example.myapplication.data.remote.SupabaseRuntime
+import com.example.myapplication.data.repository.SupabaseDataRepository
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
@@ -85,11 +90,32 @@ class ClinicDashboardActivity : ComponentActivity() {
                             )
                         }
                         "المساعد الذكي للعيادة" -> {
-                            startActivity(
-                                FlutterActivity.withNewEngine()
-                                    .initialRoute("/ai-assistant")
-                                    .build(this)
-                            )
+                            lifecycleScope.launch {
+                                runCatching {
+                                    SupabaseRuntime.refreshSessionIfNeeded()
+                                    val token = SupabaseRuntime.store.accessToken().orEmpty()
+                                    val userId = SupabaseRuntime.store.userId().orEmpty()
+                                    val clinicId = SupabaseDataRepository.currentClinicId()
+                                    require(token.isNotBlank() && userId.isNotBlank() && clinicId > 0) {
+                                        "سجّل الدخول بحساب العيادة مرة أخرى."
+                                    }
+                                    val route = Uri.Builder()
+                                        .path("/ai-assistant")
+                                        .appendQueryParameter("role", "doctor")
+                                        .appendQueryParameter("userId", userId)
+                                        .appendQueryParameter("clinicId", clinicId.toString())
+                                        .appendQueryParameter("token", token)
+                                        .appendQueryParameter("baseUrl", "http://127.0.0.1:8000")
+                                        .build().toString()
+                                    startActivity(
+                                        FlutterActivity.withNewEngine()
+                                            .initialRoute(route)
+                                            .build(this@ClinicDashboardActivity)
+                                    )
+                                }.onFailure {
+                                    Toast.makeText(this@ClinicDashboardActivity, it.message ?: "تعذر فتح المساعد.", Toast.LENGTH_LONG).show()
+                                }
+                            }
                         }
                         "تقييمات العيادة" -> {
                             startActivity(Intent(this, ClinicReviewsActivity::class.java))

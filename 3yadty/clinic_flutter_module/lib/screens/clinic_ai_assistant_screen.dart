@@ -218,11 +218,7 @@ class _ClinicAiAssistantScreenState extends State<ClinicAiAssistantScreen> {
     _scrollToBottom();
 
     _activeStream = _client
-        .streamChat(
-          message: message,
-          sessionId: _sessionId,
-          config: _config,
-        )
+        .streamChat(message: message, sessionId: _sessionId, config: _config)
         .listen(
           (event) {
             if (!mounted) return;
@@ -246,8 +242,7 @@ class _ClinicAiAssistantScreenState extends State<ClinicAiAssistantScreen> {
             if (!mounted) return;
             _updateAssistant(
               assistantId,
-              (msg) =>
-                  msg.isStreaming ? msg.copyWith(isStreaming: false) : msg,
+              (msg) => msg.isStreaming ? msg.copyWith(isStreaming: false) : msg,
             );
             setState(() {
               _isStreaming = false;
@@ -442,7 +437,7 @@ class _ClinicAiAssistantScreenState extends State<ClinicAiAssistantScreen> {
               padding: const EdgeInsets.all(16),
               children: [
                 if (_messages.isEmpty) ...[
-                  const _FinancialSummaryCard(),
+                  _FinancialSummaryCard(config: _config),
                   const SizedBox(height: 12),
                   if (_showActionCard)
                     _ActionConfirmationCard(
@@ -487,7 +482,8 @@ class _ClinicAiAssistantScreenState extends State<ClinicAiAssistantScreen> {
                         ? [
                             _SuggestionChip(
                               text: 'دور العيادة اليوم',
-                              onTap: () => _sendMessage('اعرض دور العيادة اليوم'),
+                              onTap: () =>
+                                  _sendMessage('اعرض دور العيادة اليوم'),
                             ),
                             const SizedBox(width: 8),
                             _SuggestionChip(
@@ -498,9 +494,8 @@ class _ClinicAiAssistantScreenState extends State<ClinicAiAssistantScreen> {
                             const SizedBox(width: 8),
                             _SuggestionChip(
                               text: 'حجز يدوي لمريض',
-                              onTap: () => _sendMessage(
-                                'عايز أسجل حجز يدوي جديد لمريض',
-                              ),
+                              onTap: () =>
+                                  _sendMessage('عايز أسجل حجز يدوي جديد لمريض'),
                             ),
                             const SizedBox(width: 8),
                             _SuggestionChip(
@@ -525,8 +520,9 @@ class _ClinicAiAssistantScreenState extends State<ClinicAiAssistantScreen> {
                             const SizedBox(width: 8),
                             _SuggestionChip(
                               text: 'دور المرضى الآن',
-                              onTap: () =>
-                                  _sendMessage('مين المرضى اللي في الدور النهارده؟'),
+                              onTap: () => _sendMessage(
+                                'مين المرضى اللي في الدور النهارده؟',
+                              ),
                             ),
                             const SizedBox(width: 8),
                             _SuggestionChip(
@@ -553,8 +549,68 @@ class _ClinicAiAssistantScreenState extends State<ClinicAiAssistantScreen> {
   }
 }
 
-class _FinancialSummaryCard extends StatelessWidget {
-  const _FinancialSummaryCard();
+class _FinancialSummaryCard extends StatefulWidget {
+  const _FinancialSummaryCard({required this.config});
+
+  final AgentConfig config;
+
+  @override
+  State<_FinancialSummaryCard> createState() => _FinancialSummaryCardState();
+}
+
+class _FinancialSummaryCardState extends State<_FinancialSummaryCard> {
+  late Future<Map<String, dynamic>> _summaryFuture;
+  late final DateTime _monthStart;
+  late final DateTime _nextMonthStart;
+
+  @override
+  void initState() {
+    super.initState();
+    final now = DateTime.now();
+    _monthStart = DateTime(now.year, now.month);
+    _nextMonthStart = DateTime(now.year, now.month + 1);
+    _summaryFuture = _loadSummary();
+  }
+
+  String _date(DateTime value) =>
+      '${value.year.toString().padLeft(4, '0')}-'
+      '${value.month.toString().padLeft(2, '0')}-'
+      '${value.day.toString().padLeft(2, '0')}';
+
+  Future<Map<String, dynamic>> _loadSummary() {
+    return HttpAgentChatClient().fetchFinancialSummary(
+      config: widget.config,
+      dateFrom: _date(_monthStart),
+      dateTo: _date(DateTime.now()),
+    );
+  }
+
+  String _money(dynamic raw) {
+    final value = raw is num ? raw : num.tryParse('${raw ?? ''}') ?? 0;
+    final rounded = value.round().toString();
+    return rounded.replaceAllMapped(
+      RegExp(r'\B(?=(\d{3})+(?!\d))'),
+      (match) => ',',
+    );
+  }
+
+  String get _monthTitle {
+    const months = [
+      'يناير',
+      'فبراير',
+      'مارس',
+      'أبريل',
+      'مايو',
+      'يونيو',
+      'يوليو',
+      'أغسطس',
+      'سبتمبر',
+      'أكتوبر',
+      'نوفمبر',
+      'ديسمبر',
+    ];
+    return 'ملخص الأداء المالي - ${months[_monthStart.month - 1]} ${_monthStart.year}';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -575,64 +631,142 @@ class _FinancialSummaryCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Text(
-            'ملخص أداء ديسمبر',
-            style: TextStyle(
+          Text(
+            _monthTitle,
+            style: const TextStyle(
               fontFamily: 'Cairo',
               fontWeight: FontWeight.w700,
               fontSize: 16,
             ),
           ),
           const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
-            decoration: BoxDecoration(
-              color: const Color(0xFFF8FAFC),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: const Row(
-              children: [
-                Expanded(
-                  child: _FinancialValue(
-                    title: 'الإيرادات',
-                    value: '42,500',
-                    color: ClinicTheme.success,
-                  ),
+          FutureBuilder<Map<String, dynamic>>(
+            future: _summaryFuture,
+            builder: (context, snapshot) {
+              if (snapshot.connectionState == ConnectionState.waiting) {
+                return const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 20),
+                  child: Center(child: CircularProgressIndicator()),
+                );
+              }
+              if (snapshot.hasError) {
+                return Column(
+                  children: [
+                    const Text(
+                      'تعذر تحميل البيانات المالية من قاعدة البيانات.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: ClinicTheme.error, fontSize: 12),
+                    ),
+                    TextButton.icon(
+                      onPressed: () => setState(() {
+                        _summaryFuture = _loadSummary();
+                      }),
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('إعادة المحاولة'),
+                    ),
+                  ],
+                );
+              }
+
+              final totals = snapshot.data ?? const <String, dynamic>{};
+              final growth = totals['revenue_growth_percent'] as num?;
+              final growthLabel = growth == null
+                  ? 'لا توجد بيانات للشهر السابق'
+                  : '${growth >= 0 ? '+' : ''}${growth.toStringAsFixed(1)}% مقارنة بالشهر السابق';
+              final growthColor = growth == null
+                  ? ClinicTheme.muted
+                  : growth >= 0
+                  ? ClinicTheme.success
+                  : ClinicTheme.error;
+              return Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: ClinicTheme.surface,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: ClinicTheme.border),
                 ),
-                SizedBox(
-                  height: 42,
-                  child: VerticalDivider(
-                    color: ClinicTheme.border,
-                    thickness: 1,
-                  ),
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _FinancialMetric(
+                            label: 'الإيرادات',
+                            value: _money(totals['total_income']),
+                            color: ClinicTheme.success,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _FinancialMetric(
+                            label: 'المصروفات',
+                            value: _money(totals['total_expense']),
+                            color: ClinicTheme.error,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _FinancialMetric(
+                            label: 'صافي الرصيد',
+                            value: _money(totals['net_balance']),
+                            color: ClinicTheme.primary,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 10,
+                        horizontal: 12,
+                      ),
+                      decoration: BoxDecoration(
+                        color: ClinicTheme.primaryContainer.withValues(
+                          alpha: 0.45,
+                        ),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.trending_up_rounded, size: 19),
+                          const SizedBox(width: 8),
+                          const Text(
+                            'نمو الإيرادات',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const Spacer(),
+                          Flexible(
+                            child: Text(
+                              growthLabel,
+                              textAlign: TextAlign.end,
+                              style: TextStyle(
+                                color: growthColor,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'جميع القيم بالجنيه المصري',
+                      style: TextStyle(color: ClinicTheme.muted, fontSize: 11),
+                    ),
+                  ],
                 ),
-                Expanded(
-                  child: _FinancialValue(
-                    title: 'المصروفات',
-                    value: '11,200',
-                    color: ClinicTheme.error,
-                  ),
-                ),
-                SizedBox(
-                  height: 42,
-                  child: VerticalDivider(
-                    color: ClinicTheme.border,
-                    thickness: 1,
-                  ),
-                ),
-                Expanded(
-                  child: _FinancialValue(
-                    title: 'النمو',
-                    value: '+18%',
-                    color: ClinicTheme.onPrimaryContainer,
-                  ),
-                ),
-              ],
-            ),
+              );
+            },
           ),
           const SizedBox(height: 12),
           const Text(
-            'اسأل المساعد الذكي في أي وقت عن إحصائيات العيادة المباشرة، الإيرادات، سجل المرضى، أو إدارة الدور، وكل محادثاتك بتتحفظ تلقائياً.',
+            'الإيرادات والمصروفات وصافي الرصيد من معاملات العيادة، ونمو الإيرادات مقارنة بالشهر السابق.',
             style: TextStyle(
               color: ClinicTheme.text,
               fontSize: 13,
@@ -645,14 +779,14 @@ class _FinancialSummaryCard extends StatelessWidget {
   }
 }
 
-class _FinancialValue extends StatelessWidget {
-  const _FinancialValue({
-    required this.title,
+class _FinancialMetric extends StatelessWidget {
+  const _FinancialMetric({
+    required this.label,
     required this.value,
     required this.color,
   });
 
-  final String title;
+  final String label;
   final String value;
   final Color color;
 
@@ -661,10 +795,11 @@ class _FinancialValue extends StatelessWidget {
     return Column(
       children: [
         Text(
-          title,
+          label,
+          textAlign: TextAlign.center,
           style: const TextStyle(color: ClinicTheme.muted, fontSize: 11),
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 6),
         FittedBox(
           fit: BoxFit.scaleDown,
           child: Text(
@@ -673,9 +808,14 @@ class _FinancialValue extends StatelessWidget {
               fontFamily: 'Cairo',
               color: color,
               fontWeight: FontWeight.w700,
-              fontSize: 15,
+              fontSize: 19,
             ),
           ),
+        ),
+        const SizedBox(height: 2),
+        const Text(
+          'ج.م',
+          style: TextStyle(color: ClinicTheme.muted, fontSize: 10),
         ),
       ],
     );

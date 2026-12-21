@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from datetime import date, timedelta
 from typing import Any, Iterator
 
 import uvicorn
@@ -176,6 +177,101 @@ def create_app(
             clinic_id=user.clinic_id,
             tools=[fn.__name__ for fn in tools],
         )
+
+    @app.get("/financial-summary", tags=["clinic"])
+    def financial_summary(
+        request: Request,
+        date_from: str = Query(default=""),
+        date_to: str = Query(default=""),
+        user: UserContext = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        if user.role not in {"clinic", "doctor"}:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Financial summary is available to clinic and doctor accounts only.",
+            )
+        try:
+            cfg: Settings = request.app.state.settings
+            tools = build_tools_for_user(user=user, settings=cfg)
+            finance_tool = next(
+                (tool for tool in tools if tool.__name__ == "get_financial_transactions"),
+                None,
+            )
+            analytics_tool = next(
+                (tool for tool in tools if tool.__name__ == "get_clinic_analytics"),
+                None,
+            )
+            if finance_tool is None or analytics_tool is None:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Financial access is not available for this account.",
+                )
+            result = finance_tool(
+                date_from=date_from,
+                date_to=date_to,
+                transaction_type="expense",
+                limit=1,
+            )
+            if not result.get("ok"):
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail=str(result.get("error") or "Unable to load financial expenses."),
+                )
+            analytics_result = analytics_tool(date_from=date_from, date_to=date_to)
+            if not analytics_result.get("ok"):
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail=str(analytics_result.get("error") or "Unable to load appointment revenue."),
+                )
+            totals = result.get("totals") or {}
+            analytics_finances = analytics_result.get("financial_summary") or {}
+            current_income = float(analytics_finances.get("completed_appointments_revenue") or 0)
+            current_expense = float(totals.get("total_expense") or 0)
+            previous_income = 0.0
+            if date_from and date_to:
+                current_start = date.fromisoformat(date_from)
+                current_end = date.fromisoformat(date_to)
+                previous_month_end = current_start - timedelta(days=1)
+                previous_start = previous_month_end.replace(day=1)
+                elapsed_days = (current_end - current_start).days
+                previous_end = min(
+                    previous_month_end,
+                    previous_start + timedelta(days=elapsed_days),
+                )
+                previous_result = analytics_tool(
+                    date_from=previous_start.isoformat(),
+                    date_to=previous_end.isoformat(),
+                )
+                if not previous_result.get("ok"):
+                    raise HTTPException(
+                        status_code=status.HTTP_502_BAD_GATEWAY,
+                        detail=str(previous_result.get("error") or "Unable to load previous financial period."),
+                    )
+                previous_finances = previous_result.get("financial_summary") or {}
+                previous_income = float(previous_finances.get("completed_appointments_revenue") or 0)
+            revenue_growth = (
+                round(((current_income - previous_income) / previous_income) * 100, 2)
+                if previous_income > 0
+                else None
+            )
+            return {
+                "ok": True,
+                "clinic_id": result.get("clinic_id"),
+                "totals": {
+                    "total_income": current_income,
+                    "total_expense": current_expense,
+                    "net_balance": round(current_income - current_expense, 2),
+                    "previous_income": previous_income,
+                    "revenue_growth_percent": revenue_growth,
+                },
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Unable to load financial data: {exc}",
+            ) from exc
 
     @app.get("/sessions", response_model=SessionsListResponse, tags=["chat"])
     def list_sessions(

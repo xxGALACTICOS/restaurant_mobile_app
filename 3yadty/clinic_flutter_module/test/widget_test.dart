@@ -96,7 +96,7 @@ void main() {
 
     expect(navigator.canPop(), isTrue);
     expect(find.text('مساعد إدارة العيادة'), findsOneWidget);
-    expect(find.text('ملخص أداء ديسمبر'), findsOneWidget);
+    expect(find.textContaining('ملخص الأداء المالي'), findsOneWidget);
     expect(find.text('تأكيد الإرسال'), findsOneWidget);
     expect(find.text('إلغاء'), findsOneWidget);
   });
