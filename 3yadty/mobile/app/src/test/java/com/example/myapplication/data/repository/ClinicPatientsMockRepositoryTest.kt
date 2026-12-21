@@ -44,7 +44,12 @@ class ClinicPatientsMockRepositoryTest {
     @Test
     fun searchPatients_findsNameWithoutCaseSensitivity() {
         val ahmed = patient(fullName = "Ahmed Mohamed")
-        val mona = patient(patientId = "2", fullName = "Mona Hassan")
+        val mona = patient(
+            patientId = "2",
+            fullName = "Mona Hassan",
+            phone = "01198765432",
+            email = "mona@example.com"
+        )
         ClinicPatientsMockRepository.patients.addAll(listOf(ahmed, mona))
 
         val result = ClinicPatientsMockRepository.searchPatients("ahmed")
