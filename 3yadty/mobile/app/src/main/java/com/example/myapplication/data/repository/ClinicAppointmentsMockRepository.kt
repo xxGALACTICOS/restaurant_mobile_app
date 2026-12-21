@@ -3,7 +3,8 @@ package com.example.myapplication.data.repository
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import java.util.UUID
-import com.example.myapplication.data.repository.SupabaseDataRepository
+import com.example.myapplication.domain.repository.ClinicRemoteDataSource
+import com.example.myapplication.domain.repository.SupabaseClinicRemoteDataSource
 
 enum class AppointmentSource(val code: String, val label: String) {
     APP("online", "حجز تطبيق"), DIRECT("manual", "حجز مباشر")
@@ -50,9 +51,9 @@ object ClinicAppointmentsMockRepository {
     val appointments = mutableStateListOf<ClinicAppointment>()
     private val currentQueueId = mutableStateOf<String?>(null)
 
-    suspend fun refreshFromSupabase() {
-        val clinicId = SupabaseDataRepository.currentClinicId()
-        val rows = SupabaseDataRepository.appointmentsForClinic(clinicId)
+    suspend fun refreshFromSupabase(source: ClinicRemoteDataSource = SupabaseClinicRemoteDataSource) {
+        val clinicId = source.currentClinicId()
+        val rows = source.appointmentsForClinic(clinicId)
         val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
         val mapped = rows.map { row ->
             val statusCode = row["status"]?.toString().orEmpty().lowercase()

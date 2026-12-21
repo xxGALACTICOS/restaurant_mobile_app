@@ -7,11 +7,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
-import com.example.myapplication.data.repository.ClinicAppointmentsMockRepository
-import com.example.myapplication.data.repository.ClinicFinanceMockRepository
-import com.example.myapplication.data.repository.SupabaseDataRepository
 import com.example.myapplication.data.repository.AppointmentCategory
 import com.example.myapplication.data.repository.AppointmentStatus
+import com.example.myapplication.domain.repository.ClinicAppointmentsSource
+import com.example.myapplication.domain.repository.ClinicFinanceSource
+import com.example.myapplication.domain.repository.ClinicInfoSource
+import com.example.myapplication.domain.repository.DefaultClinicAppointmentsSource
+import com.example.myapplication.domain.repository.DefaultClinicFinanceSource
+import com.example.myapplication.domain.repository.DefaultClinicInfoSource
+import com.example.myapplication.data.repository.FinanceTransactionType
 
 data class DashboardAppointment(
     val patientName: String,
@@ -21,7 +25,11 @@ data class DashboardAppointment(
     val status: String
 )
 
-class ClinicDashboardViewModel : ViewModel() {
+class ClinicDashboardViewModel(
+    private val appointmentsSource: ClinicAppointmentsSource = DefaultClinicAppointmentsSource,
+    private val financeSource: ClinicFinanceSource = DefaultClinicFinanceSource,
+    private val clinicInfoSource: ClinicInfoSource = DefaultClinicInfoSource
+) : ViewModel() {
     var clinicName by mutableStateOf("العيادة")
         private set
     var doctorName by mutableStateOf("الطبيب")
@@ -37,14 +45,13 @@ class ClinicDashboardViewModel : ViewModel() {
     init {
         viewModelScope.launch {
             try {
-                ClinicAppointmentsMockRepository.refreshFromSupabase()
-                val clinicId = SupabaseDataRepository.currentClinicId()
-                val clinic = SupabaseDataRepository.clinic(clinicId)
+                appointmentsSource.refresh()
+                val clinic = clinicInfoSource.loadClinic()
                     ?: throw IllegalStateException("لم يتم العثور على بيانات العيادة.")
                 clinicName = clinic["name"]?.toString().orEmpty().ifBlank { "العيادة" }
                 doctorName = clinic["doctor_name"]?.toString().orEmpty().ifBlank { "الطبيب" }
                 specialization = clinic["specialty"]?.toString().orEmpty()
-                ClinicFinanceMockRepository.refreshFromSupabase()
+                financeSource.refresh()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -56,18 +63,18 @@ class ClinicDashboardViewModel : ViewModel() {
     }
 
     val currentPatientName: String
-        get() = ClinicAppointmentsMockRepository.currentQueueAppointment?.patientName ?: "لا يوجد مريض حالياً"
+        get() = appointmentsSource.currentQueueAppointment?.patientName ?: "لا يوجد مريض حالياً"
 
     val currentQueueNumber: Int
-        get() = ClinicAppointmentsMockRepository.currentQueueAppointment?.queueNumber ?: 0
+        get() = appointmentsSource.currentQueueAppointment?.queueNumber ?: 0
 
     private val todayAppointments
-        get() = ClinicAppointmentsMockRepository.appointments.filter {
+        get() = appointmentsSource.appointments.filter {
             it.scheduledCategory == AppointmentCategory.TODAY.label
         }
 
     val waitingPatients: Int
-        get() = ClinicAppointmentsMockRepository.waitingQueue.size
+        get() = appointmentsSource.waitingQueue.size
 
     val totalAppointments: Int
         get() = todayAppointments.size
@@ -83,24 +90,24 @@ class ClinicDashboardViewModel : ViewModel() {
     private val moneyFormat = java.text.NumberFormat.getNumberInstance(java.util.Locale("ar", "EG"))
 
     val todayRevenue: String
-        get() = moneyFormat.format(com.example.myapplication.data.repository.ClinicFinanceMockRepository.totalForDate(
-            com.example.myapplication.data.repository.FinanceTransactionType.INCOME, todayDate
+        get() = moneyFormat.format(financeSource.totalForDate(
+            FinanceTransactionType.INCOME, todayDate
         ))
     val todayExpenses: String
-        get() = moneyFormat.format(com.example.myapplication.data.repository.ClinicFinanceMockRepository.totalForDate(
-            com.example.myapplication.data.repository.FinanceTransactionType.EXPENSE, todayDate
+        get() = moneyFormat.format(financeSource.totalForDate(
+            FinanceTransactionType.EXPENSE, todayDate
         ))
     val todayNetProfit: String
         get() = moneyFormat.format(
-            com.example.myapplication.data.repository.ClinicFinanceMockRepository.totalForDate(
-                com.example.myapplication.data.repository.FinanceTransactionType.INCOME, todayDate
-            ) - com.example.myapplication.data.repository.ClinicFinanceMockRepository.totalForDate(
-                com.example.myapplication.data.repository.FinanceTransactionType.EXPENSE, todayDate
+            financeSource.totalForDate(
+                FinanceTransactionType.INCOME, todayDate
+            ) - financeSource.totalForDate(
+                FinanceTransactionType.EXPENSE, todayDate
             )
         )
 
     val upcomingAppointments: List<DashboardAppointment>
-        get() = ClinicAppointmentsMockRepository.appointments
+        get() = appointmentsSource.appointments
             .filter {
                 it.category == AppointmentCategory.TODAY.label ||
                     it.category == AppointmentCategory.UPCOMING.label

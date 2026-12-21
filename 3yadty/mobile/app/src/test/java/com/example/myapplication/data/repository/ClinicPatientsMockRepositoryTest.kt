@@ -1,14 +1,23 @@
 package com.example.myapplication.data.repository
 
+import com.example.myapplication.domain.repository.ClinicRemoteDataSource
+import kotlinx.coroutines.test.runTest
 import org.junit.After
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.mockito.Mock
+import org.mockito.Mockito.`when`
+import org.mockito.junit.MockitoJUnitRunner
+import java.text.SimpleDateFormat
+import java.util.Locale
 
+@RunWith(MockitoJUnitRunner::class)
 class ClinicPatientsMockRepositoryTest {
+
+    @Mock
+    private lateinit var source: ClinicRemoteDataSource
 
     @Before
     fun setUp() {
@@ -19,7 +28,6 @@ class ClinicPatientsMockRepositoryTest {
     fun tearDown() {
         ClinicPatientsMockRepository.patients.clear()
     }
-
 
     @Test
     fun searchPatients_returnsAllPatientsWhenQueryIsBlank() {
@@ -54,7 +62,6 @@ class ClinicPatientsMockRepositoryTest {
 
         assertEquals(listOf(ahmed), result)
     }
-
 
     @Test
     fun filterPatients_returnsPatientsWithAtLeastFiveVisitsForMultipleVisitsFilter() {
@@ -148,4 +155,131 @@ class ClinicPatientsMockRepositoryTest {
         lastVisitDate = lastVisitDate,
         email = email
     )
+
+    private fun formatDate(value: String): String {
+        val parsed = SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(value) ?: return value
+        return SimpleDateFormat("dd MMMM yyyy", Locale("ar", "EG")).format(parsed)
+    }
+
+    @Test
+    // MAPS PATIENTS VISITS PAYMENTS
+    fun refresh_mapsPatientsVisitsAndPayments() = runTest {
+        `when`(source.currentClinicId()).thenReturn(1L)
+        `when`(source.clinicPatients(1L)).thenReturn(
+            listOf(
+                mapOf(
+                    "id" to "cp1", "patient_profile_id" to "pp1",
+                    "full_name" to "أحمد محمود", "phone" to "01012345678",
+                    "email" to "ahmed@example.com"
+                ),
+                mapOf(
+                    "id" to "cp2", "patient_profile_id" to null,
+                    "full_name" to "سارة علي", "phone" to "01112345678",
+                    "email" to ""
+                )
+            )
+        )
+        `when`(source.appointmentsForClinic(1L)).thenReturn(
+            listOf(
+                mapOf(
+                    "id" to "ap1", "clinic_patient_id" to "cp1",
+                    "appointment_date" to "2026-12-20", "scheduled_time" to "10:00:00",
+                    "status" to "completed"
+                ),
+                mapOf(
+                    "id" to "ap2", "patient_profile_id" to "pp1",
+                    "appointment_date" to "2026-12-21", "scheduled_time" to "11:30:00",
+                    "status" to "pending"
+                ),
+                mapOf(
+                    "id" to "ap3", "clinic_patient_id" to "cp2",
+                    "appointment_date" to "2026-12-19", "scheduled_time" to "09:00",
+                    "status" to "completed"
+                )
+            )
+        )
+        `when`(source.transactions(1L)).thenReturn(
+            listOf(
+                mapOf(
+                    "appointment_id" to "ap2", "amount" to 150, "category" to "كشف",
+                    "transaction_date" to "2026-12-21", "payment_method" to "نقدي"
+                ),
+                mapOf(
+                    "appointment_id" to "ap3", "amount" to "75", "category" to "",
+                    "type" to "income", "transaction_date" to "2026-12-19",
+                    "payment_method" to "كارت"
+                )
+            )
+        )
+
+        ClinicPatientsMockRepository.refreshFromSupabase(source)
+
+        val patients = ClinicPatientsMockRepository.patients
+        assertEquals(2, patients.size)
+
+        val ahmed = patients.first { it.patientId == "cp1" }
+        assertEquals("أحمد محمود", ahmed.fullName)
+        assertEquals("01012345678", ahmed.phone)
+        assertEquals("ahmed@example.com", ahmed.email)
+        assertEquals(2, ahmed.totalVisits)
+        assertEquals(formatDate("2026-12-21"), ahmed.lastVisitDate)
+        assertEquals(listOf("2026-12-21", "2026-12-20"), ahmed.visits.map { it.date })
+        assertEquals("موعد عيادة", ahmed.visits.first().title)
+        assertEquals("11:30", ahmed.visits.first().time)
+        assertEquals("pending", ahmed.visits.first().status)
+        assertEquals(1, ahmed.payments.size)
+        assertEquals("كشف", ahmed.payments.first().title)
+        assertEquals("2026-12-21", ahmed.payments.first().date)
+        assertEquals("نقدي", ahmed.payments.first().method)
+        assertEquals(150, ahmed.payments.first().amount)
+
+        val sara = patients.first { it.patientId == "cp2" }
+        assertEquals(1, sara.totalVisits)
+        assertEquals(formatDate("2026-12-19"), sara.lastVisitDate)
+        assertEquals("income", sara.payments.first().title)
+        assertEquals(75, sara.payments.first().amount)
+    }
+
+    @Test
+    // PATIENT WITHOUT VISITS
+    fun refresh_patientWithoutVisits_setsEmptyVisitState() = runTest {
+        `when`(source.currentClinicId()).thenReturn(1L)
+        `when`(source.clinicPatients(1L)).thenReturn(
+            listOf(
+                mapOf(
+                    "id" to "cp3", "patient_profile_id" to null,
+                    "full_name" to "منى حسن", "phone" to "01212345678"
+                )
+            )
+        )
+        `when`(source.appointmentsForClinic(1L)).thenReturn(emptyList())
+        `when`(source.transactions(1L)).thenReturn(emptyList())
+
+        ClinicPatientsMockRepository.refreshFromSupabase(source)
+
+        val patient = ClinicPatientsMockRepository.patients.single()
+        assertEquals(0, patient.totalVisits)
+        assertEquals("لا توجد زيارات", patient.lastVisitDate)
+        assertTrue(patient.visits.isEmpty())
+        assertTrue(patient.payments.isEmpty())
+    }
+
+    @Test
+    // CLEARS OLD DATA
+    fun refresh_emptyRows_clearsExistingPatients() = runTest {
+        ClinicPatientsMockRepository.patients.add(
+            ClinicPatient(
+                patientId = "old", fullName = "قديم", phone = "010",
+                totalVisits = 0, lastVisitDate = "لا توجد زيارات"
+            )
+        )
+        `when`(source.currentClinicId()).thenReturn(1L)
+        `when`(source.clinicPatients(1L)).thenReturn(emptyList())
+        `when`(source.appointmentsForClinic(1L)).thenReturn(emptyList())
+        `when`(source.transactions(1L)).thenReturn(emptyList())
+
+        ClinicPatientsMockRepository.refreshFromSupabase(source)
+
+        assertTrue(ClinicPatientsMockRepository.patients.isEmpty())
+    }
 }

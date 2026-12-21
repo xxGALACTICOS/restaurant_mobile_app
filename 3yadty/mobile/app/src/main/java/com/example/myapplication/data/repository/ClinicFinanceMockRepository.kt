@@ -1,6 +1,8 @@
 package com.example.myapplication.data.repository
 
 import androidx.compose.runtime.mutableStateListOf
+import com.example.myapplication.domain.repository.ClinicRemoteDataSource
+import com.example.myapplication.domain.repository.SupabaseClinicRemoteDataSource
 import java.util.UUID
 
 enum class FinanceTransactionType(val label: String) {
@@ -23,10 +25,10 @@ data class ClinicFinancialTransaction(
 object ClinicFinanceMockRepository {
     val transactions = mutableStateListOf<ClinicFinancialTransaction>()
 
-    suspend fun refreshFromSupabase() {
-        val clinicId = SupabaseDataRepository.currentClinicId()
-        val rows = SupabaseDataRepository.transactions(clinicId)
-        val appointmentRows = SupabaseDataRepository.appointmentsForClinic(clinicId)
+    suspend fun refreshFromSupabase(source: ClinicRemoteDataSource = SupabaseClinicRemoteDataSource) {
+        val clinicId = source.currentClinicId()
+        val rows = source.transactions(clinicId)
+        val appointmentRows = source.appointmentsForClinic(clinicId)
         val mapped = rows.map { row ->
             val kind = row["type"]?.toString().orEmpty().lowercase()
             ClinicFinancialTransaction(

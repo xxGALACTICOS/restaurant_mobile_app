@@ -1,7 +1,8 @@
 package com.example.myapplication.data.repository
 
 import androidx.compose.runtime.mutableStateListOf
-import com.example.myapplication.data.repository.SupabaseDataRepository
+import com.example.myapplication.domain.repository.ClinicRemoteDataSource
+import com.example.myapplication.domain.repository.SupabaseClinicRemoteDataSource
 
 data class ClinicPatientVisit(
     val title: String,
@@ -35,11 +36,11 @@ data class ClinicPatient(
 object ClinicPatientsMockRepository {
     val patients = mutableStateListOf<ClinicPatient>()
 
-    suspend fun refreshFromSupabase() {
-        val clinicId = SupabaseDataRepository.currentClinicId()
-        val rows = SupabaseDataRepository.clinicPatients(clinicId)
-        val appointmentRows = SupabaseDataRepository.appointmentsForClinic(clinicId)
-        val transactionRows = SupabaseDataRepository.transactions(clinicId)
+    suspend fun refreshFromSupabase(source: ClinicRemoteDataSource = SupabaseClinicRemoteDataSource) {
+        val clinicId = source.currentClinicId()
+        val rows = source.clinicPatients(clinicId)
+        val appointmentRows = source.appointmentsForClinic(clinicId)
+        val transactionRows = source.transactions(clinicId)
         val mapped = rows.map { row ->
             val patientId = row["id"]?.toString().orEmpty()
             val profileId = row["patient_profile_id"]?.toString()

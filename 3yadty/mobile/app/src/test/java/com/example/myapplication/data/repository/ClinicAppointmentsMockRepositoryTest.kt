@@ -1,15 +1,24 @@
 package com.example.myapplication.data.repository
 
+import com.example.myapplication.domain.repository.ClinicRemoteDataSource
+import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.mockito.Mock
+import org.mockito.Mockito.`when`
+import org.mockito.junit.MockitoJUnitRunner
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@RunWith(MockitoJUnitRunner::class)
 class ClinicAppointmentsMockRepositoryTest {
 
+    @Mock
+    private lateinit var source: ClinicRemoteDataSource
 
     @Before
     fun setUp() {
@@ -120,9 +129,7 @@ class ClinicAppointmentsMockRepositoryTest {
             )
         )
 
-
         val result = ClinicAppointmentsMockRepository.waitingQueue
-
 
         assertEquals(listOf("A1", "A3"), result.map { it.appointmentId })
     }
@@ -133,7 +140,6 @@ class ClinicAppointmentsMockRepositoryTest {
             createAppointment("A1", 1)
         )
 
-
         val updated = ClinicAppointmentsMockRepository.updateStatus(
             "A1",
             AppointmentStatus.CANCELLED
@@ -143,7 +149,6 @@ class ClinicAppointmentsMockRepositoryTest {
             "missing",
             AppointmentStatus.COMPLETED
         )
-
 
         assertTrue(updated)
         assertEquals(AppointmentStatus.CANCELLED.label, result?.status)
@@ -184,9 +189,7 @@ class ClinicAppointmentsMockRepositoryTest {
         )
         ClinicAppointmentsMockRepository.startConsultation("A1")
 
-
         val finished = ClinicAppointmentsMockRepository.finishCurrentConsultation()
-
 
         assertTrue(finished)
         assertEquals(
@@ -213,11 +216,9 @@ class ClinicAppointmentsMockRepositoryTest {
             )
         )
 
-
         val postponed = ClinicAppointmentsMockRepository.postponePatient("A1")
         val result = ClinicAppointmentsMockRepository.findById("A1")
         val missingAppointment = ClinicAppointmentsMockRepository.postponePatient("missing")
-
 
         assertTrue(postponed)
         assertEquals(4, result?.queueNumber)
@@ -227,11 +228,9 @@ class ClinicAppointmentsMockRepositoryTest {
 
     @Test
     fun testUpdateAppointment() {
-
         ClinicAppointmentsMockRepository.appointments.add(
             createAppointment("A1", 1)
         )
-
 
         val updated = ClinicAppointmentsMockRepository.updateAppointment(
             appointmentId = "A1",
@@ -256,5 +255,108 @@ class ClinicAppointmentsMockRepositoryTest {
         assertEquals(AppointmentCategory.UPCOMING.label, result?.category)
         assertEquals(AppointmentCategory.UPCOMING.label, result?.scheduledCategory)
         assertFalse(missingAppointment)
+    }
+
+    @Test
+    // MAPS ROWS AND QUEUE
+    fun refresh_mapsRowsAndSetsCurrentQueue() = runTest {
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        `when`(source.currentClinicId()).thenReturn(1L)
+        `when`(source.appointmentsForClinic(1L)).thenReturn(
+            listOf(
+                mapOf(
+                    "id" to "a1", "patient_name" to "أحمد", "phone" to "01012345678",
+                    "scheduled_time" to "10:30:00", "queue_number" to 1, "source" to "online",
+                    "status" to "confirmed", "appointment_date" to today, "visit_price" to 100,
+                    "notes" to "note", "reference" to "REF1", "patient_profile_id" to "p1"
+                ),
+                mapOf(
+                    "id" to "a2", "patient_name" to "محمود", "phone" to "01112345678",
+                    "period_id" to "فترة مسائية", "queue_number" to 2, "source" to "manual",
+                    "status" to "in_progress", "appointment_date" to "2026-01-01",
+                    "visit_price" to "150"
+                ),
+                mapOf("id" to "a3", "status" to "completed", "appointment_date" to today),
+                mapOf("id" to "a4", "status" to "cancelled", "appointment_date" to today)
+            )
+        )
+
+        ClinicAppointmentsMockRepository.refreshFromSupabase(source)
+
+        val appointments = ClinicAppointmentsMockRepository.appointments
+        assertEquals(4, appointments.size)
+
+        val first = appointments.first { it.appointmentId == "a1" }
+        assertEquals("أحمد", first.patientName)
+        assertEquals("01012345678", first.phone)
+        assertEquals("10:30", first.time)
+        assertEquals(1, first.queueNumber)
+        assertEquals(AppointmentSource.APP.label, first.source)
+        assertEquals(AppointmentStatus.CONFIRMED.label, first.status)
+        assertEquals(AppointmentCategory.TODAY.label, first.category)
+        assertEquals(AppointmentCategory.TODAY.label, first.scheduledCategory)
+        assertEquals("REF1", first.reference)
+        assertEquals("p1", first.patientId)
+        assertEquals("100", first.price)
+        assertEquals("note", first.notes)
+
+        val second = appointments.first { it.appointmentId == "a2" }
+        assertEquals("فترة مسائية", second.time)
+        assertEquals(AppointmentSource.DIRECT.label, second.source)
+        assertEquals(AppointmentStatus.IN_PROGRESS.label, second.status)
+        assertEquals(AppointmentCategory.UPCOMING.label, second.category)
+        assertEquals(AppointmentCategory.UPCOMING.label, second.scheduledCategory)
+        assertEquals("150", second.price)
+
+        assertEquals(
+            AppointmentCategory.COMPLETED.label,
+            appointments.first { it.appointmentId == "a3" }.category
+        )
+        assertEquals(
+            AppointmentCategory.CANCELLED.label,
+            appointments.first { it.appointmentId == "a4" }.category
+        )
+        assertEquals("a2", ClinicAppointmentsMockRepository.currentQueueAppointment?.appointmentId)
+    }
+
+    @Test
+    // CLEARS OLD DATA
+    fun refresh_emptyRows_clearsExistingAppointments() = runTest {
+        ClinicAppointmentsMockRepository.appointments.add(
+            ClinicAppointment(
+                patientName = "قديم", phone = "010", time = "10:00", queueNumber = 1,
+                source = AppointmentSource.APP.label, category = AppointmentCategory.TODAY.label,
+                status = AppointmentStatus.PENDING.label
+            )
+        )
+        `when`(source.currentClinicId()).thenReturn(1L)
+        `when`(source.appointmentsForClinic(1L)).thenReturn(emptyList())
+
+        ClinicAppointmentsMockRepository.refreshFromSupabase(source)
+
+        assertTrue(ClinicAppointmentsMockRepository.appointments.isEmpty())
+        assertNull(ClinicAppointmentsMockRepository.currentQueueAppointment)
+    }
+
+    @Test
+    // PROPAGATES ERROR
+    fun refresh_sourceFailure_propagatesAndKeepsOldData() = runTest {
+        ClinicAppointmentsMockRepository.appointments.add(
+            ClinicAppointment(
+                patientName = "قديم", phone = "010", time = "10:00", queueNumber = 1,
+                source = AppointmentSource.APP.label, category = AppointmentCategory.TODAY.label,
+                status = AppointmentStatus.PENDING.label
+            )
+        )
+        `when`(source.currentClinicId()).thenReturn(1L)
+        `when`(source.appointmentsForClinic(1L)).thenThrow(IllegalStateException("boom"))
+
+        val error = runCatching {
+            ClinicAppointmentsMockRepository.refreshFromSupabase(source)
+        }.exceptionOrNull()
+
+        assertTrue(error is IllegalStateException)
+        assertEquals("boom", error?.message)
+        assertEquals(1, ClinicAppointmentsMockRepository.appointments.size)
     }
 }
