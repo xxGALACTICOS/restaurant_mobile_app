@@ -7,6 +7,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,10 +64,12 @@ private fun AppointmentManagementScreen(
     onOpenFinance: () -> Unit,
     onOpenMore: () -> Unit
 ) {
-    val tabs = listOf("اليوم", "القادمة", "المكتملة", "الملغاة")
+    val tabs = listOf("اليوم", "القادمة", "المكتملة", "الملغاة", "السابقة")
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchText by remember { mutableStateOf("") }
     var showFilterDialog by remember { mutableStateOf(false) }
+    var date by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("الكل") }
     var selectedSource by remember { mutableStateOf("الكل") }
     var selectedAppointment by remember { mutableStateOf<ClinicAppointment?>(null) }
     var appointmentToCancel by remember { mutableStateOf<ClinicAppointment?>(null) }
@@ -72,14 +77,23 @@ private fun AppointmentManagementScreen(
     val appointments = ClinicAppointmentsMockRepository.appointments
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) { runCatching { ClinicAppointmentsMockRepository.refreshFromSupabase() }.onFailure { Toast.makeText(context, it.message ?: "تعذر تحميل الحجوزات", Toast.LENGTH_LONG).show() } }
+    val actions = rememberAppointmentActions()
+    LifecycleResumeEffect(Unit) {
+        val job = scope.launch {
+            try { ClinicAppointmentsMockRepository.refreshFromSupabase() }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { Toast.makeText(context, "تعذر تحديث الحجوزات", Toast.LENGTH_LONG).show() }
+        }
+        onPauseOrDispose { job.cancel() }
+    }
 
     val filteredAppointments = appointments.filter { appointment ->
         val matchesTab = appointment.category == tabs[selectedTab]
         val matchesSearch = appointment.patientName.contains(searchText.trim(), ignoreCase = true) ||
-            appointment.phone.contains(searchText.trim())
+            appointment.phone.contains(searchText.trim()) || appointment.reference.contains(searchText.trim(), true)
         val matchesSource = selectedSource == "الكل" || appointment.source == selectedSource
-        matchesTab && matchesSearch && matchesSource
+        (if (date.isBlank() && status == "الكل") matchesTab else true) && matchesSearch && matchesSource &&
+            (date.isBlank() || appointment.appointmentDate == date.trim()) && (status == "الكل" || appointment.status == status)
     }
 
     Scaffold(
@@ -169,7 +183,7 @@ private fun AppointmentManagementScreen(
                         onValueChange = { searchText = it },
                         modifier = Modifier.weight(1f),
                         singleLine = true,
-                        placeholder = { Text("ابحث باسم المريض أو الهاتف...") },
+                        placeholder = { Text("الاسم أو الهاتف أو المرجع") },
                         leadingIcon = { Text("⌕") },
                         shape = RoundedCornerShape(12.dp)
                     )
@@ -183,7 +197,9 @@ private fun AppointmentManagementScreen(
                     }
                 }
 
-                TabRow(
+                if (date.isNotBlank() || status != "الكل") {
+                    TextButton(onClick = { date = ""; status = "الكل" }) { Text("كل الفئات • $date • $status  ×") }
+                } else ScrollableTabRow(edgePadding = 0.dp,
                     selectedTabIndex = selectedTab,
                     containerColor = MaterialTheme.colorScheme.surfaceContainer
                 ) {
@@ -217,16 +233,8 @@ private fun AppointmentManagementScreen(
                     items(filteredAppointments, key = { it.appointmentId }) { appointment ->
                         AppointmentCard(
                             appointment = appointment,
-                            onCheckIn = {
-                                scope.launch {
-                                    try {
-                                        SupabaseDataRepository.changeBookingStatus(appointment.reference, "checked_in")
-                                        ClinicAppointmentsMockRepository.refreshFromSupabase()
-                                    } catch (error: Exception) {
-                                        Toast.makeText(context, error.message ?: "Unable to check in appointment.", Toast.LENGTH_LONG).show()
-                                    }
-                                }
-                            },
+                            enabled = !actions.busy,
+                            onCheckIn = { actions.applyChange(appointment.reference, "checked_in") },
                             onDetails = {
                                 val intent = Intent(context, AppointmentDetailsActivity::class.java)
                                 intent.putExtra("appointment_id", appointment.appointmentId)
@@ -245,7 +253,16 @@ private fun AppointmentManagementScreen(
             onDismissRequest = { showFilterDialog = false },
             title = { Text("تصفية الحجوزات") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    OutlinedTextField(date, { date = it }, label = { Text("تاريخ الزيارة YYYY-MM-DD") }, singleLine = true)
+                    Text("الحالة")
+                    (listOf("الكل") + AppointmentStatus.values().map { it.label }).forEach { label ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(status == label, { status = label })
+                            Text(label)
+                        }
+                    }
+                    Text("المصدر")
                     listOf("الكل", "حجز تطبيق", "حجز مباشر").forEach { source ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -265,6 +282,8 @@ private fun AppointmentManagementScreen(
             },
             dismissButton = {
                 TextButton(onClick = {
+                    date = ""
+                    status = "الكل"
                     selectedSource = "الكل"
                     showFilterDialog = false
                 }) { Text("إلغاء التصفية") }
@@ -292,35 +311,17 @@ private fun AppointmentManagementScreen(
         )
     }
 
-    appointmentToCancel?.let { appointment ->
-        AlertDialog(
-            onDismissRequest = { appointmentToCancel = null },
-            title = { Text("إلغاء الحجز") },
-            text = { Text("هل تريد إلغاء هذا الحجز؟") },
-            confirmButton = {
-                TextButton(onClick = {
-                    scope.launch {
-                        try {
-                            SupabaseDataRepository.changeBookingStatus(appointment.reference, "cancelled")
-                            ClinicAppointmentsMockRepository.refreshFromSupabase()
-                        } catch (error: Exception) {
-                            Toast.makeText(context, error.message ?: "Unable to cancel appointment.", Toast.LENGTH_LONG).show()
-                        } finally {
-                            appointmentToCancel = null
-                        }
-                    }
-                }) { Text("تأكيد الإلغاء", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = {
-                TextButton(onClick = { appointmentToCancel = null }) { Text("رجوع") }
-            }
-        )
+    appointmentToCancel?.let { a ->
+        com.example.myapplication.presentation.components.CancelBookingDialog(
+            a.patientName + " • " + a.appointmentDate + " • " + a.time + "\n" + a.reference,
+            true, { appointmentToCancel = null }) { actions.applyChange(a.reference, "cancelled", it) }
     }
 }
 
 @Composable
 private fun AppointmentCard(
     appointment: ClinicAppointment,
+    enabled: Boolean,
     onCheckIn: () -> Unit,
     onDetails: () -> Unit,
     onCancel: () -> Unit
@@ -352,6 +353,7 @@ private fun AppointmentCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
+                    Text(appointment.appointmentDate + " • " + appointment.reference, style = MaterialTheme.typography.labelSmall)
                     Text(appointment.patientName, style = MaterialTheme.typography.titleMedium)
                     Text(
                         "${appointment.phone}  •  ${appointment.time}  •  دور #${appointment.queueNumber}",
@@ -366,8 +368,8 @@ private fun AppointmentCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Button(
-                    onClick = onCheckIn,
+                if (appointment.canArrive) Button(
+                    enabled = enabled, onClick = onCheckIn,
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
                 ) {
@@ -383,8 +385,8 @@ private fun AppointmentCard(
                 ) {
                     Text("التفاصيل", style = MaterialTheme.typography.labelSmall)
                 }
-                OutlinedButton(
-                    onClick = onCancel,
+                if (appointment.canCancel) OutlinedButton(
+                    enabled = enabled, onClick = onCancel,
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
@@ -394,4 +396,43 @@ private fun AppointmentCard(
             }
         }
     }
+}
+
+internal class AppointmentActions(private val scope: kotlinx.coroutines.CoroutineScope, private val context: android.content.Context) {
+    var busy by mutableStateOf(false)
+        private set
+
+    fun applyChange(reference: String, action: String, reason: String? = null) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            var saved = false
+            try {
+                try {
+                    if (action == "cancelled") SupabaseDataRepository.cancelBooking(reference, reason)
+                    else SupabaseDataRepository.changeBookingStatus(reference, action)
+                    saved = true
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Toast.makeText(context, (e as? com.example.myapplication.data.repository.SupabaseDataException)?.message
+                        ?: "لم يتأكد الحفظ، راجع الحالة بعد التحديث", Toast.LENGTH_LONG).show()
+                }
+                ClinicAppointmentsMockRepository.refreshFromSupabase()
+                busy = false
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Toast.makeText(context, if (saved) "تم الحفظ، أعد فتح القائمة لتحديثها"
+                    else "تعذر تأكيد النتيجة، أعد فتح القائمة", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+}
+
+@Composable
+internal fun rememberAppointmentActions(): AppointmentActions {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    return remember(context, scope) { AppointmentActions(scope, context) }
 }

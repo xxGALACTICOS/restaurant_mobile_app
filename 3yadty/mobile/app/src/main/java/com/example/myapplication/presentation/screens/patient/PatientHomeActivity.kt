@@ -62,16 +62,12 @@ class PatientHomeActivity : ComponentActivity() {
 
 @Composable
 fun PatientHomeScreen(onOpen: (String) -> Unit, vm: PatientHomeViewModel = viewModel(), dataVm: PatientDataViewModel = androidx.lifecycle.viewmodel.compose.viewModel()) {
+    RefreshBookingsOnReturn()
     val booking = dataVm.bookingItems.lastOrNull { it.status == "Upcoming" }
     val clinic = dataVm.clinicItems.find { it.id == booking?.clinicId }
-    var queueInfo by remember { mutableStateOf<Map<String, Any?>?>(null) }
-    LaunchedEffect(booking?.reference) {
-        queueInfo = booking?.reference?.let { reference ->
-            runCatching { SupabaseDataRepository.bookingQueueInfo(reference) }.getOrNull()
-        }
-    }
+    val queueInfo = rememberQueueInfo(booking?.reference).info
     val currentQueue = (queueInfo?.get("current") as? Number)?.toInt() ?: 0
-    val waitingMinutes = (queueInfo?.get("waiting_minutes") as? Number)?.toInt() ?: booking?.waitingMinutes ?: -1
+    val waitingMinutes = (queueInfo?.get("waiting_minutes") as? Number)?.toInt() ?: -1
     Scaffold(containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             Surface {
@@ -113,7 +109,8 @@ fun PatientHomeScreen(onOpen: (String) -> Unit, vm: PatientHomeViewModel = viewM
                 }
                 if (booking != null && clinic != null) {
                     Text(clinic.doctor + " — " + clinic.specialty, style = MaterialTheme.typography.titleMedium)
-                    val current = if (currentQueue > 0) currentQueue.toString() else "لم يبدأ"
+                    Text(queueLabel(queueInfo?.get("status") as? String ?: booking.databaseStatus))
+                    val current = if (queueInfo == null) "غير متاح" else if (currentQueue > 0) currentQueue.toString() else "لم يبدأ"
                     Text("الدور الحالي: " + current + " • الانتظار المتوقع: " + if (waitingMinutes >= 0) waitingMinutes.toString() + " دقيقة" else "غير متاح")
                     AppButton("تتبع الدور المباشر", { onOpen("متابعة الدور") }, Modifier.fillMaxWidth())
                 } else {
@@ -170,7 +167,9 @@ private fun PatientClinicCard(clinic: ClinicSummary, onClick: () -> Unit) {
     AppCard(Modifier.fillMaxWidth(), onClick = onClick) {
         Row(horizontalArrangement = Arrangement.spacedBy(Dimens.Small), verticalAlignment = Alignment.CenterVertically) {
             Surface(Modifier.size(52.dp), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.primaryContainer) {
-                Box(contentAlignment = Alignment.Center) { Icon(Icons.Outlined.LocalHospital, null) }
+                val photo = com.example.myapplication.data.repository.rememberPhoto(clinic.imagePath)
+                if (photo != null) androidx.compose.foundation.Image(photo, clinic.name, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                else Box(contentAlignment = Alignment.Center) { Icon(Icons.Outlined.LocalHospital, null) }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Dimens.ExtraSmall)) {
                 Text(clinic.doctor, style = MaterialTheme.typography.titleMedium)

@@ -62,7 +62,7 @@ class SessionStore:
         key = (user.user_id, sid)
         with self._lock:
             existing = self._sessions.get(key)
-            if existing is not None and existing.user.role == user.role:
+            if existing is not None and existing.user == user:
                 return sid, existing
 
             prior_messages: list[dict[str, Any]] = []

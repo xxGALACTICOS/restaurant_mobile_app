@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+from agent.tools.booking_flow import rpc_row
 from agent.tools.common import (
     ACTIVE_APPOINTMENT_STATUSES,
     APPOINTMENTS_TABLE,
@@ -11,20 +12,13 @@ from agent.tools.common import (
     PROFILES_TABLE,
     REVIEWS_TABLE,
     ToolContext,
-    allocate_next_queue_number,
     clamp_limit,
     default_clinic_settings,
-    default_scheduled_time,
-    ensure_clinic_patient,
-    fetch_clinic_appointments_for_date,
     find_appointment_by_id_or_ref,
     format_clinic_summary,
-    generate_reference,
     get_clinic_rating_stats_map,
     get_clinic_settings,
     get_clinic_settings_map,
-    normalize_period_id,
-    notify_appointment_event,
     parse_number,
     utc_today_iso,
     validate_appointment_status,
@@ -308,9 +302,9 @@ def create_patient_tools(ctx: ToolContext) -> list[Callable[..., dict[str, Any]]
         """Get the currently logged-in patient's appointments with clinic info and review status.
 
         Args:
-            status: Optional status filter (pending, confirmed, checked_in, in_progress, completed, cancelled).
+            status: Optional status filter (pending, confirmed, checked_in, in_progress, completed, cancelled, skipped, no_show).
             date: Optional exact date filter in YYYY-MM-DD format.
-            upcoming_only: If True, return only active appointments on or after today (UTC).
+            upcoming_only: If True, return only active appointments on or after today (Africa/Cairo).
             limit: Maximum number of appointments to return (1-100).
 
         Returns:
@@ -368,7 +362,7 @@ def create_patient_tools(ctx: ToolContext) -> list[Callable[..., dict[str, Any]]
                 if valid_date and adate != valid_date:
                     continue
                 if upcoming_only and (
-                    st not in ACTIVE_APPOINTMENT_STATUSES or adate < today
+                    (st not in ACTIVE_APPOINTMENT_STATUSES and st != "skipped") or adate < today
                 ):
                     continue
 
@@ -398,289 +392,37 @@ def create_patient_tools(ctx: ToolContext) -> list[Callable[..., dict[str, Any]]
             return {"ok": False, "error": str(exc)}
 
     def get_my_queue_status(appointment_id_or_ref: str) -> dict[str, Any]:
-        """Check live queue position, patients ahead, and estimated wait time for your appointment.
-
-        Args:
-            appointment_id_or_ref: The appointment UUID (`id`) or booking `reference`.
-
-        Returns:
-            Dictionary with `ok`, `appointment`, `queue_number`, `patients_ahead`,
-            `current_in_progress_queue`, and `estimated_wait_minutes`.
-        """
-        ident = appointment_id_or_ref.strip()
-        ctx.notify("get_my_queue_status", {"appointment_id_or_ref": ident})
-        if not ident:
-            return {"ok": False, "error": "appointment_id_or_ref is required."}
+        """Get the patient's own live queue, excluding the current visit from ahead."""
+        ctx.notify("get_my_queue_status", {"appointment_id_or_ref": appointment_id_or_ref})
         try:
-            db = ctx.get_db()
-            appt = find_appointment_by_id_or_ref(
-                db, ident, patient_profile_id=ctx.user.user_id
-            )
-            if not appt:
-                return {
-                    "ok": False,
-                    "error": f"Appointment '{ident}' not found for the current patient.",
-                }
+            db = ctx.booking_db()
+            row = find_appointment_by_id_or_ref(db, appointment_id_or_ref, patient_profile_id=ctx.user.user_id)
+            if not row:
+                return {"ok": False, "error": "الحجز غير موجود."}
+            state = rpc_row(db, "booking_queue_info", {"p_reference": row["reference"]})
+            wait = state.get("waiting_minutes")
+            return {"ok": True, "status": state["status"], "queue_number": state["queue_number"],
+                    "current_in_progress_queue": state.get("current"), "patients_ahead": state.get("ahead"),
+                    "estimated_wait_minutes": wait if wait is not None and wait >= 0 else None}
+        except Exception:
+            return {"ok": False, "error": "تعذر قراءة حالة الدور."}
 
-            cid = int(appt["clinic_id"])
-            day = str(appt["appointment_date"])
-            my_q = int(appt.get("queue_number") or 0)
-            my_status = str(appt.get("status") or "").lower()
-
-            cfg = get_clinic_settings(db, cid)
-            avg_minutes = int(cfg.get("average_visit_minutes") or 10)
-            day_appts = fetch_clinic_appointments_for_date(db, cid, day)
-
-            in_progress = [
-                a
-                for a in day_appts
-                if str(a.get("status") or "").lower() == "in_progress"
-            ]
-            current_q = int(in_progress[0]["queue_number"]) if in_progress else None
-
-            if my_status in ACTIVE_APPOINTMENT_STATUSES:
-                ahead = [
-                    a
-                    for a in day_appts
-                    if str(a.get("status") or "").lower() in ACTIVE_APPOINTMENT_STATUSES
-                    and int(a.get("queue_number") or 0) < my_q
-                ]
-                patients_ahead = len(ahead)
-                est_wait = 0 if my_status == "in_progress" else patients_ahead * avg_minutes
-            else:
-                patients_ahead = 0
-                est_wait = 0
-
-            clinic_resp = (
-                db.table(CLINICS_TABLE)
-                .select("id, name, doctor_name, specialty")
-                .eq("id", cid)
-                .limit(1)
-                .execute()
-            )
-            clinic = clinic_resp.data[0] if clinic_resp.data else {}
-
-            return {
-                "ok": True,
-                "appointment": appt,
-                "clinic_name": clinic.get("name"),
-                "doctor_name": clinic.get("doctor_name"),
-                "date": day,
-                "status": my_status,
-                "queue_number": my_q,
-                "current_in_progress_queue": current_q,
-                "patients_ahead": patients_ahead,
-                "average_visit_minutes": avg_minutes,
-                "estimated_wait_minutes": est_wait,
-            }
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}
-
-    def create_my_appointment(
-        clinic_id: int,
-        date: str,
-        period_id: str,
-        category: str = "consultation",
-        notes: str = "",
-        phone: str = "",
-    ) -> dict[str, Any]:
-        """Book a new appointment at a clinic for the currently logged-in patient.
-
-        Args:
-            clinic_id: The integer clinic ID.
-            date: Booking date in YYYY-MM-DD format.
-            period_id: Shift/period ("morning", "evening", or "night" — Arabic labels also accepted).
-            category: Visit category (default: "consultation", e.g. "follow_up").
-            notes: Optional patient notes or reason for visit.
-            phone: Optional contact phone (defaults to the patient's profile phone).
-
-        Returns:
-            Dictionary with `ok` and the newly created `appointment` (or `error`).
-        """
-        ctx.notify(
-            "create_my_appointment",
-            {
-                "clinic_id": clinic_id,
-                "date": date,
-                "period_id": period_id,
-                "category": category,
-                "notes": notes,
-            },
-        )
+    def create_my_appointment(clinic_id: int, date: str, period_id: str, notes: str = "") -> dict[str, Any]:
+        """Prepare a proposal for the signed-in patient. Use the exact available window_id and ISO date. Never confirms."""
+        ctx.notify("create_my_appointment", {"clinic_id": clinic_id, "date": date, "period_id": period_id})
         try:
-            cid = validate_clinic_id(clinic_id)
-            day = validate_iso_date(date, "date")
-            period = normalize_period_id(period_id)
-            cat = category.strip().lower() or "consultation"
-            db = ctx.get_db()
+            return ctx.flow.book(ctx, validate_clinic_id(clinic_id), validate_iso_date(date, "date"),
+                                 period_id.strip(), notes.strip())
+        except Exception:
+            return ctx.flow.reject("تعذر قراءة المواعيد. راجع التاريخ وحساب الدخول.")
 
-            clinic_resp = (
-                db.table(CLINICS_TABLE).select("*").eq("id", cid).limit(1).execute()
-            )
-            if not clinic_resp.data:
-                return {"ok": False, "error": f"Clinic {cid} not found."}
-            clinic = clinic_resp.data[0]
-
-            cfg = get_clinic_settings(db, cid)
-            if not bool(cfg.get("is_open", True)) or bool(
-                cfg.get("temporary_closure", False)
-            ):
-                return {
-                    "ok": False,
-                    "error": f"Clinic '{clinic.get('name') or cid}' is currently closed and not accepting bookings.",
-                }
-
-            existing = fetch_clinic_appointments_for_date(db, cid, day)
-            non_cancelled_count = sum(
-                1 for a in existing if str(a.get("status") or "").lower() != "cancelled"
-            )
-            daily_limit = int(cfg.get("daily_limit") or 25)
-            if non_cancelled_count >= daily_limit:
-                return {
-                    "ok": False,
-                    "error": f"Clinic has reached its daily booking limit ({daily_limit}) for {day}.",
-                }
-
-            prof_resp = (
-                db.table(PROFILES_TABLE)
-                .select("*")
-                .eq("id", ctx.user.user_id)
-                .limit(1)
-                .execute()
-            )
-            profile = prof_resp.data[0] if prof_resp.data else {}
-            patient_name = str(profile.get("full_name") or "Patient").strip()
-            patient_phone = phone.strip() or str(profile.get("phone") or "").strip()
-
-            clinic_patient = ensure_clinic_patient(
-                db,
-                clinic_id=cid,
-                full_name=patient_name,
-                phone=patient_phone,
-                patient_profile_id=ctx.user.user_id,
-            )
-            queue_number = allocate_next_queue_number(existing)
-            scheduled_time = default_scheduled_time(period)
-            visit_price = parse_number(clinic.get("price")) or 0.0
-
-            payload: dict[str, Any] = {
-                "reference": generate_reference(),
-                "clinic_id": cid,
-                "patient_profile_id": ctx.user.user_id,
-                "clinic_patient_id": clinic_patient["id"] if clinic_patient else None,
-                "patient_name": patient_name,
-                "phone": patient_phone,
-                "appointment_date": day,
-                "period_id": period,
-                "scheduled_time": scheduled_time,
-                "queue_number": queue_number,
-                "source": "online",
-                "status": "pending",
-                "category": cat,
-                "notes": notes.strip(),
-                "visit_price": visit_price,
-            }
-            inserted = db.table(APPOINTMENTS_TABLE).insert(payload).execute()
-            created = inserted.data[0] if inserted.data else payload
-
-            notify_appointment_event(
-                db,
-                status="pending",
-                queue_number=queue_number,
-                appointment_date=day,
-                patient_profile_id=ctx.user.user_id,
-                clinic_owner_id=clinic.get("owner_id"),
-            )
-
-            return {
-                "ok": True,
-                "appointment": {
-                    **created,
-                    "clinic_name": clinic.get("name"),
-                    "doctor_name": clinic.get("doctor_name"),
-                    "specialty": clinic.get("specialty"),
-                },
-            }
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}
-
-    def cancel_my_appointment(
-        appointment_id_or_ref: str,
-        reason: str = "",
-    ) -> dict[str, Any]:
-        """Cancel one of the currently logged-in patient's appointments.
-
-        Args:
-            appointment_id_or_ref: The appointment UUID (`id`) or `reference` to cancel.
-            reason: Optional cancellation reason.
-
-        Returns:
-            Dictionary with `ok` and the updated `appointment` (or `error`).
-        """
-        ident = appointment_id_or_ref.strip()
-        ctx.notify(
-            "cancel_my_appointment",
-            {"appointment_id_or_ref": ident, "reason": reason},
-        )
-        if not ident:
-            return {"ok": False, "error": "appointment_id_or_ref is required."}
+    def cancel_my_appointment(appointment_id_or_ref: str, reason: str = "") -> dict[str, Any]:
+        """Propose cancelling the patient's exact booking. Only include a reason if the user supplied one."""
+        ctx.notify("cancel_my_appointment", {"appointment_id_or_ref": appointment_id_or_ref})
         try:
-            db = ctx.get_db()
-            existing = find_appointment_by_id_or_ref(
-                db, ident, patient_profile_id=ctx.user.user_id
-            )
-            if not existing:
-                return {
-                    "ok": False,
-                    "error": f"Appointment '{ident}' not found for the current patient.",
-                }
-
-            current_status = str(existing.get("status") or "").lower()
-            if current_status == "cancelled":
-                return {"ok": True, "appointment": existing}
-            if current_status == "completed":
-                return {
-                    "ok": False,
-                    "error": "Cannot cancel an appointment that is already completed.",
-                }
-
-            patch: dict[str, Any] = {"status": "cancelled"}
-            if reason.strip():
-                prev_notes = str(existing.get("notes") or "").strip()
-                cancel_note = f"Cancelled by patient: {reason.strip()}"
-                patch["notes"] = f"{prev_notes}\n{cancel_note}".strip()
-
-            upd = (
-                db.table(APPOINTMENTS_TABLE)
-                .update(patch)
-                .eq("id", existing["id"])
-                .eq("patient_profile_id", ctx.user.user_id)
-                .execute()
-            )
-            updated = upd.data[0] if upd.data else {**existing, **patch}
-
-            clinic_resp = (
-                db.table(CLINICS_TABLE)
-                .select("owner_id")
-                .eq("id", existing["clinic_id"])
-                .limit(1)
-                .execute()
-            )
-            owner_id = (
-                clinic_resp.data[0].get("owner_id") if clinic_resp.data else None
-            )
-            notify_appointment_event(
-                db,
-                status="cancelled",
-                queue_number=int(existing.get("queue_number") or 0),
-                appointment_date=str(existing.get("appointment_date") or ""),
-                patient_profile_id=ctx.user.user_id,
-                clinic_owner_id=owner_id,
-            )
-
-            return {"ok": True, "appointment": updated}
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}
+            return ctx.flow.cancel(ctx, appointment_id_or_ref.strip(), reason.strip())
+        except Exception:
+            return ctx.flow.reject("تعذر مراجعة الحجز. راجع تسجيل الدخول.")
 
     def submit_clinic_review(
         appointment_id_or_ref: str,

@@ -1,5 +1,6 @@
 package com.example.myapplication.presentation.screens.patient
 
+import com.example.myapplication.core.HoursDisplay
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -112,7 +113,9 @@ fun ClinicDetailsScreen(clinic: ClinicSummary, clinicPhone: String, workingHours
             dataVm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Surface(Modifier.fillMaxWidth().height(160.dp), color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.large) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text(clinic.name, style = MaterialTheme.typography.headlineMedium)
+                    val photo = com.example.myapplication.data.repository.rememberPhoto(clinic.imagePath)
+                    if (photo != null) androidx.compose.foundation.Image(photo, clinic.name, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                    else Text(clinic.name, style = MaterialTheme.typography.headlineMedium)
                 }
             }
             
@@ -138,12 +141,17 @@ fun ClinicDetailsScreen(clinic: ClinicSummary, clinicPhone: String, workingHours
                     Text("ساعات العمل غير محددة")
                 } else {
                     val weekdays = listOf("السبت", "الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة")
-                    workingHours.sortedBy { (it["weekday"] as? Number)?.toInt() ?: 7 }.forEach { row ->
-                        val day = (row["weekday"] as? Number)?.toInt() ?: -1
-                        val enabled = row["enabled"] as? Boolean ?: false
-                        val start = row["start_time"]?.toString()?.take(5).orEmpty()
-                        val end = row["end_time"]?.toString()?.take(5).orEmpty()
-                        if (day in 0..6) Text(weekdays[day] + ": " + if (enabled) start + " – " + end else "مغلق")
+                    val byDay = workingHours.associateBy { (it["weekday"] as? Number)?.toInt() }
+                    weekdays.forEachIndexed { day, name ->
+                        val periods = HoursDisplay.periods(byDay[day].orEmpty())
+                        if (day > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                            Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                            Column(Modifier.weight(2f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (periods.isEmpty()) Text("مغلق", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                periods.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                            }
+                        }
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(Dimens.Small)) {

@@ -708,6 +708,10 @@ def _build_clinic_tool_map(ctx: ToolContext) -> dict[str, Callable[..., dict[str
         try:
             cid = ctx.resolve_clinic_id()
             valid_status = validate_appointment_status(status, "status")
+            if valid_status == "cancelled":
+                return ctx.flow.reject("استخدم cancel_clinic_appointment مع سبب الإلغاء.")
+            if valid_status in ("skipped", "no_show"):
+                return {"ok": False, "error": "استخدم شاشة الدور لهذا الإجراء."}
             db = ctx.get_db()
 
             existing = find_appointment_by_id_or_ref(db, ident, clinic_id=cid)
@@ -975,76 +979,13 @@ def _build_clinic_tool_map(ctx: ToolContext) -> dict[str, Callable[..., dict[str
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
-    def cancel_clinic_appointment(
-        appointment_id_or_ref: str,
-        reason: str = "",
-    ) -> dict[str, Any]:
-        """Cancel an appointment belonging to your clinic and notify the patient if registered.
-
-        Args:
-            appointment_id_or_ref: Appointment UUID (`id`) or `reference`.
-            reason: Optional cancellation reason.
-
-        Returns:
-            Dictionary with `ok` and the updated `appointment` (or `error`).
-        """
-        ident = appointment_id_or_ref.strip()
-        ctx.notify(
-            "cancel_clinic_appointment",
-            {"appointment_id_or_ref": ident, "reason": reason},
-        )
-        if not ident:
-            return {"ok": False, "error": "appointment_id_or_ref is required."}
+    def cancel_clinic_appointment(appointment_id_or_ref: str, reason: str = "") -> dict[str, Any]:
+        """Prepare cancellation of a clinic visit. Require the owner's explicit non-empty reason."""
+        ctx.notify("cancel_clinic_appointment", {"appointment_id_or_ref": appointment_id_or_ref})
         try:
-            cid = ctx.resolve_clinic_id()
-            db = ctx.get_db()
-            existing = find_appointment_by_id_or_ref(db, ident, clinic_id=cid)
-            if not existing:
-                return {
-                    "ok": False,
-                    "error": f"Appointment '{ident}' not found in clinic {cid}.",
-                }
-            if str(existing.get("status") or "").lower() == "completed":
-                return {
-                    "ok": False,
-                    "error": "Cannot cancel an appointment that is already completed.",
-                }
-
-            patch: dict[str, Any] = {"status": "cancelled"}
-            if reason.strip():
-                prev_notes = str(existing.get("notes") or "").strip()
-                cancel_line = f"Cancelled by clinic: {reason.strip()}"
-                patch["notes"] = f"{prev_notes}\n{cancel_line}".strip()
-
-            upd = (
-                db.table(APPOINTMENTS_TABLE)
-                .update(patch)
-                .eq("id", existing["id"])
-                .eq("clinic_id", cid)
-                .execute()
-            )
-            updated = upd.data[0] if upd.data else {**existing, **patch}
-
-            clinic_resp = (
-                db.table(CLINICS_TABLE)
-                .select("owner_id")
-                .eq("id", cid)
-                .limit(1)
-                .execute()
-            )
-            owner_id = clinic_resp.data[0].get("owner_id") if clinic_resp.data else None
-            notify_appointment_event(
-                db,
-                status="cancelled",
-                queue_number=int(existing.get("queue_number") or 0),
-                appointment_date=str(existing.get("appointment_date") or ""),
-                patient_profile_id=existing.get("patient_profile_id"),
-                clinic_owner_id=owner_id,
-            )
-
-            return {"ok": True, "appointment": updated}
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}
+            return ctx.flow.cancel(ctx, appointment_id_or_ref.strip(), reason.strip())
+        except Exception:
+            return ctx.flow.reject("تعذر مراجعة حجز العيادة.")
 
     def list_clinic_patients(
         query: str = "",

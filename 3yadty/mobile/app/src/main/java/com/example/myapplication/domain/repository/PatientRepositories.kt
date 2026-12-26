@@ -6,11 +6,13 @@ interface ClinicRepository {
     val items: List<ClinicSummary>
 }
 
+data class BookingSlot(val date: String, val window: String, val number: Int, val waitMinutes: Int)
+
 interface BookingRepository {
     val items: List<PatientBooking>
-    fun estimate(request: BookingRequest): BookingEstimate
+    suspend fun slots(clinicId: Int): List<BookingSlot>
     suspend fun create(request: BookingRequest): PatientBooking
-    suspend fun cancel(reference: String)
+    suspend fun cancel(reference: String, reason: String? = null)
 }
 
 interface FavoritesRepository {

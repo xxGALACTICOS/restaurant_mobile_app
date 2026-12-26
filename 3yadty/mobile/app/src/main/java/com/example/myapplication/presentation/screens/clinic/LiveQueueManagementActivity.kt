@@ -3,6 +3,8 @@ package com.example.myapplication.presentation.screens.clinic
 import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
+import androidx.lifecycle.repeatOnLifecycle
+import com.example.myapplication.core.HoursDisplay
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -52,72 +54,83 @@ private fun LiveQueueManagementScreen(
     onFinance: () -> Unit,
     onMore: () -> Unit
 ) {
-    val currentPatient = ClinicAppointmentsMockRepository.currentQueueAppointment
-    val waitingPatients = ClinicAppointmentsMockRepository.waitingQueue
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
-    var clinicOpen by remember { mutableStateOf(ClinicStatusMockRepository.isOpen(context)) }
-    var averageVisitMinutes by remember { mutableIntStateOf(10) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            runCatching {
-                ClinicStatusMockRepository.refreshFromSupabase()
-                ClinicAppointmentsMockRepository.refreshFromSupabase()
-                val settings = SupabaseDataRepository.clinicSettings(SupabaseDataRepository.currentClinicId())
-                averageVisitMinutes = (settings?.get("average_visit_minutes") as? Number)?.toInt()
-                    ?: settings?.get("average_visit_minutes")?.toString()?.toIntOrNull() ?: 10
-                clinicOpen = ClinicStatusMockRepository.isOpen(context)
-            }.onFailure {
-                Toast.makeText(context, it.message ?: "تعذر تحديث قائمة الانتظار", Toast.LENGTH_LONG).show()
-            }
-            delay(30_000)
-        }
-    }
-    var actionPatient by remember { mutableStateOf<ClinicAppointment?>(null) }
-    var actionType by remember { mutableStateOf("") }
-    var showFinishDialog by remember { mutableStateOf(false) }
-    var actionInProgress by remember { mutableStateOf(false) }
-    suspend fun promoteNextPatient() {
-        ClinicAppointmentsMockRepository.refreshFromSupabase()
-        val next = ClinicAppointmentsMockRepository.waitingQueue.firstOrNull()
-        if (next != null) {
-            if (next.status != AppointmentStatus.CHECKED_IN.label) {
-                SupabaseDataRepository.changeBookingStatus(next.reference, "checked_in")
-            }
-            SupabaseDataRepository.changeBookingStatus(next.reference, "in_progress")
-        }
-        ClinicAppointmentsMockRepository.refreshFromSupabase()
-    }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val api = SupabaseDataRepository
+    var visits by remember { mutableStateOf(emptyList<QueueVisit>()) }
+    var saving by remember { mutableStateOf(false) }
+    var ready by remember { mutableStateOf(false) }
+    var warning by remember { mutableStateOf("") }
+    var refresh by remember { mutableIntStateOf(0) }
+    var closing by remember { mutableStateOf<QueueVisit?>(null) }
+    var saved by remember { mutableStateOf(false) }
 
-    fun performQueueAction(appointment: ClinicAppointment, action: String) {
-        if (actionInProgress) return
-        actionInProgress = true
+    LaunchedEffect(lifecycle, refresh, saving) {
+        if (saving) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            ready = false
+            while (true) {
+                try {
+                    visits = api.queueState()
+                    ready = true
+                    saved = false
+                    warning = ""
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    ready = false
+                    warning = if (saved) "تم الحفظ، حدّث القائمة" else "تعذر تحديث الدور. راجع الاتصال وتأكد من تشغيل 005"
+                }
+                delay(20_000)
+            }
+        }
+    }
+    fun submit(action: suspend () -> String) {
+        if (!ready || saving) return
+        saving = true
+        ready = false
         scope.launch {
             try {
-                when (action) {
-                    "call" -> {
-                        if (appointment.status != AppointmentStatus.CHECKED_IN.label) {
-                            SupabaseDataRepository.changeBookingStatus(appointment.reference, "checked_in")
-                        }
-                        SupabaseDataRepository.changeBookingStatus(appointment.reference, "in_progress")
-                    }
-                    else -> {
-                        SupabaseDataRepository.changeBookingStatus(appointment.reference, action)
-                        if (action == "skipped" && appointment.status == AppointmentStatus.IN_PROGRESS.label) promoteNextPatient()
-                    }
-                }
-                ClinicAppointmentsMockRepository.refreshFromSupabase()
-                Toast.makeText(context, "Appointment updated.", Toast.LENGTH_SHORT).show()
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                Toast.makeText(context, error.message ?: "Unable to update appointment.", Toast.LENGTH_LONG).show()
+                val message = action()
+                saved = true
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(context, (e as? SupabaseDataException)?.message
+                    ?: "تعذر تأكيد النتيجة. راجع القائمة بعد التحديث", Toast.LENGTH_LONG).show()
             } finally {
-                actionInProgress = false
+                saving = false
+                refresh++
             }
         }
     }
-
+    fun change(v: QueueVisit, action: String) = submit {
+        api.changeBookingStatus(v.reference, action)
+        "تم تحديث الحجز رقم " + v.number
+    }
+    val current = visits.firstOrNull { it.status == "in_progress" }
+    val waiting = visits.filter { it.status == "checked_in" }
+    val review = waiting.filter { it.review }
+    val blocked = visits.firstOrNull()?.blocked.orEmpty()
+    val next = waiting.firstOrNull { it.eligible }
+    val enabled = ready && !saving
+    val groups = listOf(
+        "حاضرون من فترة سابقة أو غير معروفة" to review,
+        "الحاضرون" to waiting.filterNot { it.review },
+        "لم يصلوا بعد" to visits.filter { it.status in listOf("pending", "confirmed") },
+        "تم تجاوزهم" to visits.filter { it.status == "skipped" }
+    )
+    closing?.let { v ->
+        AlertDialog(onDismissRequest = { closing = null }, title = { Text("إقفال الفترة") },
+            text = { Text("تسجيل عدم الحضور للغائبين فقط في فترة " + HoursDisplay.window(v.period) + "؟ سيبقى الحاضرون في القائمة.") },
+            confirmButton = { TextButton(onClick = {
+                closing = null
+                submit { api.closeWindow(v.date, v.period) }
+            }, enabled = enabled) { Text("تأكيد") } },
+            dismissButton = { TextButton(onClick = { closing = null }) { Text("رجوع") } })
+    }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
@@ -130,215 +143,72 @@ private fun LiveQueueManagementScreen(
             }
         }
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 1.dp) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("إدارة قائمة الانتظار", style = MaterialTheme.typography.titleMedium)
-                        AppBadge(if (clinicOpen) "العيادة مفتوحة" else "العيادة مغلقة", tone = if (clinicOpen) BadgeTone.Success else BadgeTone.Warning)
-                    }
-                    TextButton(onClick = { context.startActivity(Intent(context, AddManualAppointmentActivity::class.java)) }) { Text("+ إضافة") }
+        LazyColumn(Modifier.fillMaxSize().padding(padding).statusBarsPadding(),
+            contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("دور اليوم", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                    TextButton(onClick = onAddAppointment) { Text("حجز مباشر") }
+                    TextButton(onClick = { refresh++ }, enabled = !saving) { Text("تحديث") }
                 }
+                if (!ready && warning.isBlank()) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (warning.isNotBlank()) Text(warning, color = MaterialTheme.colorScheme.error)
+                if (blocked.isNotBlank()) Text(if (blocked == "break") "بين فترتين" else "العيادة مغلقة")
             }
-
-            LazyColumn(
-                Modifier.weight(1f),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        QueueStatCard("عدد المنتظرين", waitingPatients.size.toString(), Modifier.weight(1f))
-                        QueueStatCard("وقت الانتظار المتوقع", (waitingPatients.size * averageVisitMinutes).toString() + " دقيقة", Modifier.weight(1f))
-                    }
-                }
-                item {
-                    if (currentPatient == null) {
-                        EmptyQueueCard("لا يوجد مريض داخل غرفة الطبيب", "قائمة الانتظار جاهزة. يمكنك استدعاء المريض التالي.")
-                    } else {
-                        CurrentPatientCard(currentPatient, enabled = !actionInProgress, onFinish = { showFinishDialog = true }, onSkip = { performQueueAction(currentPatient, "skipped") })
-                    }
-                }
-                item {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("قائمة الانتظار", style = MaterialTheme.typography.titleMedium)
-                        Text("${waitingPatients.size} مرضى", color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-                if (waitingPatients.isEmpty()) {
-                    item { EmptyQueueCard("لا يوجد مرضى في قائمة الانتظار", "تم الانتهاء من جميع الأدوار الحالية.") }
-                } else {
-                    items(waitingPatients, key = { it.appointmentId }) { appointment ->
-                        WaitingPatientCard(
-                            appointment,
-                            enabled = !actionInProgress,
-                            onCall = { performQueueAction(appointment, "call") },
-                            onPostpone = { actionPatient = appointment; actionType = "postpone" },
-                            onSkip = { actionPatient = appointment; actionType = "skip" }
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    if (showFinishDialog) {
-        AlertDialog(
-            onDismissRequest = { showFinishDialog = false },
-            title = { Text("إنهاء الكشف") },
-            text = { Text("هل انتهى الكشف للمريض ${currentPatient?.patientName}؟ سيتم استدعاء المريض التالي تلقائياً.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    val current = currentPatient
-                    if (current != null) {
-                        if (!actionInProgress) {
-                            actionInProgress = true
-                            scope.launch {
-                            try {
-                                SupabaseDataRepository.changeBookingStatus(current.reference, "completed")
-                                promoteNextPatient()
-                                Toast.makeText(context, "Consultation completed.", Toast.LENGTH_SHORT).show()
-                            } catch (error: CancellationException) {
-                                throw error
-                            } catch (error: Exception) {
-                                Toast.makeText(context, error.message ?: "Unable to finish consultation.", Toast.LENGTH_LONG).show()
-                            } finally {
-                                actionInProgress = false
-                                showFinishDialog = false
-                            }
-                            }
+            item {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(current?.let { "داخل الكشف • #" + it.number + "  " + it.name }
+                            ?: if (next == null) "في انتظار الحضور" else "التالي • #" + next.number,
+                            style = MaterialTheme.typography.titleLarge)
+                        if (review.isNotEmpty()) Text("راجع الحاضرين أدناه قبل بدء الفترة الجديدة")
+                        Button(onClick = { submit { api.advanceQueue(current?.reference) } },
+                            enabled = enabled && (current != null || next != null), modifier = Modifier.fillMaxWidth()) {
+                            Text(when {
+                                current != null && (review.isNotEmpty() || next == null) -> "إنهاء الكشف"
+                                current != null -> "إنهاء واستدعاء التالي"
+                                review.isNotEmpty() -> "بدء الفترة الحالية"
+                                else -> "بدء الكشف"
+                            })
                         }
-                    } else { showFinishDialog = false }
-                }, enabled = !actionInProgress) { Text(if (actionInProgress) "جارٍ التنفيذ..." else "إنهاء الكشف") }
-            },
-            dismissButton = { TextButton(onClick = { showFinishDialog = false }) { Text("رجوع") } }
-        )
-    }
-
-    actionPatient?.let { appointment ->
-        val postpone = actionType == "postpone"
-        AlertDialog(
-            onDismissRequest = { actionPatient = null },
-            title = { Text(if (postpone) "تأجيل الدور" else "تخطي الدور") },
-            text = { Text(if (postpone) "هل تريد نقل ${appointment.patientName} إلى نهاية قائمة الانتظار؟"
-                else "هل تريد تخطي دور ${appointment.patientName}؟") },
-            confirmButton = {
-                TextButton(onClick = {
-                    performQueueAction(appointment, if (postpone) "postpone" else "skipped")
-                    actionPatient = null
-                }, enabled = !actionInProgress) { Text(if (actionInProgress) "جارٍ التنفيذ..." else "تأكيد") }
-            },
-            dismissButton = { TextButton(onClick = { actionPatient = null }) { Text("إلغاء") } }
-        )
-    }
-}
-
-@Composable
-private fun QueueStatCard(title: String, value: String, modifier: Modifier = Modifier) {
-    Card(modifier, shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-        Column(Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(title, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
-            Text(value, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge)
-        }
-    }
-}
-
-@Composable
-private fun CurrentPatientCard(appointment: ClinicAppointment, enabled: Boolean, onFinish: () -> Unit, onSkip: () -> Unit) {
-    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-        border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("المريض الحالي", color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    style = MaterialTheme.typography.labelLarge)
-                Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(50)) {
-                    Text("دور #${appointment.queueNumber}", Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        color = MaterialTheme.colorScheme.onPrimaryContainer, style = MaterialTheme.typography.labelMedium)
-                }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(appointment.patientName, style = MaterialTheme.typography.titleLarge)
-                    Text("${appointment.phone} • ${appointment.time}", color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        style = MaterialTheme.typography.bodySmall)
-                }
-                AppBadge("جاري الكشف", tone = BadgeTone.Success)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onFinish, Modifier.weight(1f), enabled = enabled, shape = RoundedCornerShape(10.dp)) { Text("إنهاء الكشف") }
-                OutlinedButton(onClick = onSkip, Modifier.weight(1f), enabled = enabled, shape = RoundedCornerShape(10.dp)) { Text("تخطي الدور") }
-            }
-        }
-    }
-}
-
-@Composable
-private fun WaitingPatientCard(
-    appointment: ClinicAppointment, enabled: Boolean, onCall: () -> Unit, onPostpone: () -> Unit, onSkip: () -> Unit
-) {
-    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.size(40.dp)) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(appointment.queueNumber.toString(), color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                style = MaterialTheme.typography.titleMedium)
+                        if (current != null) TextButton(onClick = { change(current, "skipped") }, enabled = enabled) {
+                            Text("تخطي الكشف الجاري")
                         }
                     }
-                    Column {
-                        Text(appointment.patientName, style = MaterialTheme.typography.titleSmall)
-                        Text("${appointment.phone} • ${appointment.time}", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            groups.forEach { (title, rows) ->
+                if (rows.isNotEmpty()) item { Text(title + " (" + rows.size + ")", style = MaterialTheme.typography.titleMedium) }
+                rows.groupBy { it.period }.forEach { (period, group) ->
+                    item { Text(HoursDisplay.window(period), color = MaterialTheme.colorScheme.primary) }
+                    items(group, key = { it.reference }) { v ->
+                        OutlinedCard(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("#" + v.number + "  " + v.name, style = MaterialTheme.typography.titleMedium)
+                                if (v.status == "checked_in") {
+                                    Text("ترتيب الانتظار " + (group.indexOf(v) + 1) + if (v.late) " • متأخر" else "")
+                                    Row {
+                                        if (v.review) TextButton(enabled = enabled && current == null && blocked.isEmpty(),
+                                            onClick = { change(v, "in_progress") }) { Text("بدء الكشف") }
+                                        TextButton(enabled = enabled, onClick = { change(v, "postpone") }) { Text("تأجيل لآخر الفترة") }
+                                        TextButton(enabled = enabled, onClick = { change(v, "skipped") }) { Text("تخطي") }
+                                    }
+                                } else if (v.status != "skipped" || v.skipReason.isNotBlank()) {
+                                    TextButton(enabled = enabled, onClick = { change(v, "checked_in") }) {
+                                        Text(if (v.skipReason == "manual") "إعادة للانتظار" else "تسجيل حضور")
+                                    }
+                                } else Text("حجز قديم يحتاج مراجعة")
+                            }
+                        }
                     }
                 }
-                AppBadge("في الانتظار", tone = BadgeTone.Warning)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Button(onClick = onCall, Modifier.weight(1f), enabled = enabled, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)) {
-                    Text("استدعاء", style = MaterialTheme.typography.labelSmall)
-                }
-                OutlinedButton(onClick = onPostpone, Modifier.weight(1f), enabled = enabled, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)) {
-                    Text("تأجيل", style = MaterialTheme.typography.labelSmall)
-                }
-                OutlinedButton(onClick = onSkip, Modifier.weight(1f), enabled = enabled, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
-                    Text("تخطي", style = MaterialTheme.typography.labelSmall)
+            items(visits.filter { it.ended && (it.status in listOf("pending","confirmed") ||
+                (it.status == "skipped" && it.skipReason == "absent")) }.distinctBy { it.period }) { v ->
+                OutlinedButton(onClick = { closing = v }, enabled = enabled) {
+                    Text("إقفال فترة " + HoursDisplay.window(v.period))
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun EmptyQueueCard(title: String, message: String) {
-    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-        Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.size(52.dp)) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text("♟", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
-                }
-            }
-            Text(title, style = MaterialTheme.typography.titleSmall, textAlign = TextAlign.Center)
-            Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center)
         }
     }
 }

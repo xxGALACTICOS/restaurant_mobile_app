@@ -63,6 +63,7 @@ class PatientProfileActivity : ComponentActivity() {
 
 @Composable
 fun PatientProfileScreen(onBack: () -> Unit, onOpen: (String) -> Unit, onLogout: () -> Unit, dataVm: PatientDataViewModel = androidx.lifecycle.viewmodel.compose.viewModel()) {
+    RefreshBookingsOnReturn()
     var logout by remember { mutableStateOf(false) }
     Scaffold(containerColor = MaterialTheme.colorScheme.background,
         topBar = { Column(Modifier.statusBarsPadding()) { AppTopBar("حسابي", onBack = onBack) } },
@@ -109,10 +110,13 @@ fun PatientProfileScreen(onBack: () -> Unit, onOpen: (String) -> Unit, onLogout:
 }
 
 @Composable
-fun PatientAvatar(name: String, modifier: Modifier = Modifier) {
+fun PatientAvatar(name: String, modifier: Modifier = Modifier,
+    path: String? = com.example.myapplication.data.repository.SupabaseProfileRepository.imageUri) {
+    val photo = com.example.myapplication.data.repository.rememberPhoto(path, false)
     Surface(modifier.size(72.dp), shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
         Box(contentAlignment = Alignment.Center) {
-            Text(name.trim().take(1), style = MaterialTheme.typography.headlineLarge)
+            if (photo != null) androidx.compose.foundation.Image(photo, "الصورة الشخصية", Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+            else Text(name.trim().take(1), style = MaterialTheme.typography.headlineLarge)
         }
     }
 }

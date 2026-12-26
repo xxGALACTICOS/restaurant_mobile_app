@@ -53,10 +53,11 @@ fun MyAppointmentsScreen(
     onProfile: () -> Unit = {},
     dataVm: PatientDataViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
 ) {
+    RefreshBookingsOnReturn()
     var tab by remember { mutableIntStateOf(0) }
     var pendingCancel by remember { mutableStateOf<PatientBooking?>(null) }
-    val statuses = listOf("Upcoming", "Completed", "Cancelled")
-    val labels = listOf("القادمة", "المكتملة", "الملغاة")
+    val statuses = listOf("Upcoming", "Completed", "Cancelled", "NoShow")
+    val labels = listOf("القادمة", "المكتملة", "الملغاة", "لم يحضر")
     val bookings = dataVm.bookingItems
     val filtered = bookings.filter { it.status == statuses[tab] }
     Scaffold(containerColor = MaterialTheme.colorScheme.background,
@@ -86,12 +87,13 @@ fun MyAppointmentsScreen(
                         Text(clinic?.doctor ?: "العيادة", style = MaterialTheme.typography.titleLarge)
                         Text("${booking.date} • ${booking.period}")
                         Text("${clinic?.price ?: 0} ج.م")
-                        AppBadge(when (booking.status) { "Upcoming" -> "دورك #${booking.queueNumber}"; "Completed" -> "مكتمل"; else -> "ملغي" },
+                        AppBadge(when (booking.status) { "NoShow" -> "لم يحضر"; "Upcoming" -> if (booking.databaseStatus == "skipped") "تم تجاوز دورك • راجع الاستقبال" else "دورك #${booking.queueNumber}"; "Completed" -> "مكتمل"; else -> "ملغي" },
                             tone = when (booking.status) { "Upcoming" -> BadgeTone.Primary; "Completed" -> BadgeTone.Success; else -> BadgeTone.Error })
+                        if (booking.cancellation.isNotBlank()) Text(booking.cancellation)
                         if (booking.status == "Upcoming") {
                             Row(horizontalArrangement = Arrangement.spacedBy(Dimens.Small)) {
                                 AppButton("تتبع الدور", { onTrack(booking) }, Modifier.weight(1f))
-                                AppButton("إلغاء الحجز", { pendingCancel = booking }, Modifier.weight(1f), outlined = true, enabled = !dataVm.loading && booking.databaseStatus in listOf("pending", "confirmed"))
+                                if (booking.canCancel) AppButton("إلغاء الحجز", { pendingCancel = booking }, Modifier.weight(1f), outlined = true, enabled = !dataVm.loading)
                             }
                         } else if (booking.status == "Completed") {
                             Row(horizontalArrangement = Arrangement.spacedBy(Dimens.Small)) {
@@ -105,9 +107,9 @@ fun MyAppointmentsScreen(
         }
     }
     pendingCancel?.let { booking ->
-        AlertDialog(onDismissRequest = { pendingCancel = null }, title = { Text("إلغاء الحجز") },
-            text = { Text("هل تريد إلغاء هذا الحجز؟") },
-            confirmButton = { TextButton(onClick = { dataVm.cancelBooking(booking.reference); pendingCancel = null }) { Text("تأكيد الإلغاء") } },
-            dismissButton = { TextButton(onClick = { pendingCancel = null }) { Text("رجوع") } })
+        val doctor = dataVm.clinicItems.find { it.id == booking.clinicId }?.doctor.orEmpty()
+        com.example.myapplication.presentation.components.CancelBookingDialog(
+            doctor + " • " + booking.date + " • " + booking.period + "\n" + booking.reference,
+            false, { pendingCancel = null }) { dataVm.cancelBooking(booking.reference, it.ifBlank { null }) }
     }
 }

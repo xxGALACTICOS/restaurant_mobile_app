@@ -73,22 +73,7 @@ fun ClinicRegistrationScreen(
         vm.imageUri = uri?.toString() ?: vm.imageUri
     }
 
-    val selectedImage by produceState<androidx.compose.ui.graphics.ImageBitmap?>(
-        initialValue = null,
-        key1 = vm.imageUri
-    ) {
-        value = try {
-            vm.imageUri?.let { imageUri ->
-                withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(Uri.parse(imageUri))?.use { stream ->
-                        BitmapFactory.decodeStream(stream)?.asImageBitmap()
-                    }
-                }
-            }
-        } catch (_: Exception) {
-            null
-        }
-    }
+    val selectedImage = com.example.myapplication.data.repository.rememberPhoto(vm.imageUri)
 
     Surface(color = MaterialTheme.colorScheme.background) {
         Column(

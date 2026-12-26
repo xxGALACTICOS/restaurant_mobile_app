@@ -74,11 +74,14 @@ private fun ClinicSettingsScreen(
     var doctorName by remember { mutableStateOf("") }
     var specialization by remember { mutableStateOf("") }
     var price by remember { mutableStateOf("") }
+    var penalty by remember { mutableStateOf("5") }
+    var penaltyError by remember { mutableStateOf<String?>(null) }
     var duration by remember { mutableStateOf("10") }
     var phone by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var address by remember { mutableStateOf("") }
     var isOpen by remember { mutableStateOf(true) }
+    var savedPhoto by remember { mutableStateOf<String?>(null) }
     var imageUri by remember { mutableStateOf<String?>(null) }
     var latitude by remember { mutableStateOf<Double?>(null) }
     var longitude by remember { mutableStateOf<Double?>(null) }
@@ -87,6 +90,7 @@ private fun ClinicSettingsScreen(
         runCatching {
             val id = SupabaseDataRepository.currentClinicId()
             val clinic = SupabaseDataRepository.clinic(id) ?: error("لم يتم العثور على العيادة.")
+            savedPhoto = (clinic["image_path"] as? String)?.takeUnless { it.contains(':') }
             clinicId = id
             clinicName = clinic["name"]?.toString().orEmpty()
             doctorName = clinic["doctor_name"]?.toString().orEmpty()
@@ -100,7 +104,8 @@ private fun ClinicSettingsScreen(
             val settings = SupabaseDataRepository.clinicSettings(id)
             if (settings != null) {
                 isOpen = settings["is_open"] as? Boolean ?: true
-                duration = settings["average_visit_minutes"]?.toString() ?: "10"
+                duration = (settings["average_visit_minutes"] as? Number)?.toInt()?.toString() ?: "10"
+                penalty = (settings["late_penalty_turns"] as? Number)?.toInt()?.toString() ?: "5"
             }
         }.onFailure { saveError = it.message ?: "تعذر تحميل إعدادات العيادة." }
         loaded = true
@@ -128,19 +133,7 @@ private fun ClinicSettingsScreen(
         }
     }
 
-    val clinicImage by produceState<ImageBitmap?>(initialValue = null, key1 = imageUri) {
-        value = imageUri?.let { value ->
-            withContext(Dispatchers.IO) {
-                try {
-                    context.contentResolver.openInputStream(Uri.parse(value))?.use { stream ->
-                        BitmapFactory.decodeStream(stream)?.asImageBitmap()
-                    }
-                } catch (_: Exception) {
-                    null
-                }
-            }
-        }
-    }
+    val clinicImage = com.example.myapplication.data.repository.rememberPhoto(imageUri ?: savedPhoto)
 
     Scaffold(
         containerColor = SettingsBackground,
@@ -180,6 +173,8 @@ private fun ClinicSettingsScreen(
                         phoneError = if (!InputValidation.isValidEgyptianMobile(phone)) "أدخل رقم هاتف مصري صحيح" else null
                         val parsedPrice = price.trim().toDoubleOrNull()
                         priceError = if (!InputValidation.isValidPositiveAmount(price, 99_999_999.99)) "أدخل سعر كشف صحيح" else null
+                        val turns = penalty.trim().toIntOrNull()
+                        penaltyError = if (turns == null || turns < 0) "اكتب عددًا صحيحًا من صفر فأكثر" else null
                         val parsedDuration = duration.trim().toIntOrNull()
                         durationError = if (parsedDuration == null || parsedDuration !in 1..240) "مدة الكشف يجب أن تكون من 1 إلى 240 دقيقة" else null
                         addressError = if (address.trim().length !in 5..300) "أدخل عنواناً صحيحاً للعيادة" else null
@@ -189,7 +184,7 @@ private fun ClinicSettingsScreen(
                                 latitude!! in -90.0..90.0 && longitude!! in -180.0..180.0)
 
                         if (clinicNameError == null && doctorNameError == null &&
-                            phoneError == null && priceError == null && durationError == null && addressError == null &&
+                            phoneError == null && priceError == null && durationError == null && penaltyError == null && addressError == null &&
                             specialization in specialties && emailValid && locationValid
                         ) {
                             saving = true
@@ -201,6 +196,7 @@ private fun ClinicSettingsScreen(
                                     if (email.trim() != SupabaseRuntime.store.email().orEmpty()) {
                                         throw IllegalStateException("تغيير البريد الإلكتروني يحتاج إلى تأكيد منفصل، ولم يتم حفظ التغيير.")
                                     }
+                                    val upload = imageUri?.let { com.example.myapplication.data.repository.ProfilePhotos.upload(it, true) }
                                     val values = mapOf(
                                         "name" to clinicName.trim(),
                                         "doctor_name" to doctorName.trim(),
@@ -211,13 +207,21 @@ private fun ClinicSettingsScreen(
                                         "latitude" to latitude,
                                         "longitude" to longitude
                                     )
-                                    SupabaseDataRepository.update("clinics", mapOf("id" to "eq." + id), values)
+                                    SupabaseDataRepository.update("clinics", mapOf("id" to "eq." + id),
+                                        if (upload == null) values else values + ("image_path" to upload))
+                                    if (upload != null) {
+                                        val old = savedPhoto
+                                        savedPhoto = upload
+                                        imageUri = null
+                                        com.example.myapplication.data.repository.ProfilePhotos.removeOld(old, true)
+                                    }
                                     SupabaseDataRepository.updateProfile(
                                         SupabaseRuntime.store.userId() ?: error("سجّل الدخول مرة أخرى."),
                                         doctorName.trim(), phone.trim()
                                     )
                                     val settings = mapOf(
                                         "is_open" to isOpen,
+                                        "late_penalty_turns" to turns,
                                         "average_visit_minutes" to parsedDuration
                                     )
                                     if (SupabaseDataRepository.clinicSettings(id) == null) {
@@ -225,9 +229,7 @@ private fun ClinicSettingsScreen(
                                     } else {
                                         SupabaseDataRepository.updateClinicSettings(id, settings)
                                     }
-                                    val message = if (imageUri != null)
-                                        "تم حفظ إعدادات العيادة. الصورة لم تُرفع لأن Storage لم يتم إعداده بعد."
-                                    else "تم حفظ إعدادات العيادة بنجاح."
+                                    val message = "تم حفظ إعدادات العيادة بنجاح."
                                     Toast.makeText(context, message, Toast.LENGTH_LONG).show()
                                     onSaved()
                                 } catch (error: Exception) {
@@ -315,7 +317,7 @@ private fun ClinicSettingsScreen(
                                 color = SettingsMuted)
                         }
                         TextButton(onClick = { imagePicker.launch("image/*") }) {
-                            Text(if (imageUri == null) "رفع صورة" else "تغيير الصورة",
+                            Text(if (imageUri == null && savedPhoto == null) "رفع صورة" else "تغيير الصورة",
                                 color = SettingsPrimary)
                         }
                     }
@@ -373,6 +375,10 @@ private fun ClinicSettingsScreen(
                             )
                         }
                     }
+                    SettingsField("عدد أدوار التأخير", penalty, { penalty = it }, penaltyError,
+                        keyboardType = KeyboardType.Number)
+                    Text("الافتراضي ٥ أدوار. الصفر يجعل المتأخر التالي بعد الكشف الجاري. التعديل يسري على الوصول الجديد فقط.",
+                        style = MaterialTheme.typography.bodySmall)
                     SettingsField("رقم الهاتف", phone, { phone = it }, phoneError,
                         keyboardType = KeyboardType.Phone)
                     SettingsField("البريد الإلكتروني", email, { email = it },

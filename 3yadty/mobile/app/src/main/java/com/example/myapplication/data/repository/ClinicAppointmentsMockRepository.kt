@@ -3,6 +3,7 @@ package com.example.myapplication.data.repository
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import java.util.UUID
+import com.example.myapplication.domain.models.cancellationDetails
 import com.example.myapplication.domain.repository.ClinicRemoteDataSource
 import com.example.myapplication.domain.repository.SupabaseClinicRemoteDataSource
 
@@ -13,10 +14,10 @@ enum class AppointmentStatus(val code: String, val label: String) {
     PENDING("pending", "في الانتظار"), CONFIRMED("confirmed", "مؤكد"),
     CHECKED_IN("checked_in", "تم تسجيل الحضور"), IN_PROGRESS("in_progress", "جاري الكشف"),
     COMPLETED("completed", "مكتمل"), SKIPPED("skipped", "تم تخطي الدور"),
-    CANCELLED("cancelled", "ملغي")
+    NO_SHOW("no_show", "لم يحضر"), CANCELLED("cancelled", "ملغي")
 }
 enum class AppointmentCategory(val code: String, val label: String) {
-    TODAY("TODAY", "اليوم"), UPCOMING("UPCOMING", "القادمة"),
+    PAST("PAST", "السابقة"), TODAY("TODAY", "اليوم"), UPCOMING("UPCOMING", "القادمة"),
     COMPLETED("COMPLETED", "المكتملة"), CANCELLED("CANCELLED", "الملغاة")
 }
 
@@ -27,8 +28,24 @@ data class ClinicAppointment(
     val appointmentId: String = UUID.randomUUID().toString(), val reference: String = "", val patientId: String? = null,
     val startTime: String? = null, val endTime: String? = null,
     val createdAt: Long = System.currentTimeMillis(), val updatedAt: Long = System.currentTimeMillis(),
-    val scheduledCategory: String = category
+    val scheduledCategory: String = category,
+    val periodId: String = "",
+    val position: Double = queueNumber.toDouble(),
+    val skipReason: String? = null,
+    val arrival: String = "",
+    val started: Boolean = false,
+    val cancellation: String = ""
 ) {
+    val canEdit get() = statusCode in listOf("pending", "confirmed")
+    val canCancel get() = !started && when (statusCode) {
+        "pending", "confirmed" -> arrival.isBlank()
+        "checked_in" -> arrival.isNotBlank()
+        "skipped" -> (skipReason == "absent" && arrival.isBlank()) ||
+            (skipReason == "manual" && arrival.isNotBlank())
+        else -> false
+    }
+    val canArrive get() = scheduledCategory == AppointmentCategory.TODAY.label &&
+        (canEdit || (statusCode == "skipped" && skipReason != null))
     val sourceCode: String get() = if (source == AppointmentSource.APP.label) AppointmentSource.APP.code else AppointmentSource.DIRECT.code
     val statusCode: String get() = when (status) {
         "مؤكد" -> AppointmentStatus.CONFIRMED.code
@@ -36,10 +53,12 @@ data class ClinicAppointment(
         "جاري الكشف" -> AppointmentStatus.IN_PROGRESS.code
         "مكتمل" -> AppointmentStatus.COMPLETED.code
         "تم تخطي الدور" -> AppointmentStatus.SKIPPED.code
+        "لم يحضر" -> "no_show"
         "ملغي" -> AppointmentStatus.CANCELLED.code
         else -> AppointmentStatus.PENDING.code
     }
     val categoryCode: String get() = when (category) {
+        "السابقة" -> AppointmentCategory.PAST.code
         "القادمة" -> AppointmentCategory.UPCOMING.code
         "المكتملة" -> AppointmentCategory.COMPLETED.code
         "الملغاة" -> AppointmentCategory.CANCELLED.code
@@ -59,7 +78,7 @@ object ClinicAppointmentsMockRepository {
     suspend fun refreshFromSupabase(source: ClinicRemoteDataSource = SupabaseClinicRemoteDataSource) {
         val clinicId = source.currentClinicId()
         val rows = source.appointmentsForClinic(clinicId)
-        val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        val today = com.example.myapplication.core.HoursDisplay.patientWeek().start
         val mapped = rows.map { row ->
             val statusCode = row["status"]?.toString().orEmpty().lowercase()
             val status = when (statusCode) {
@@ -67,6 +86,7 @@ object ClinicAppointmentsMockRepository {
                 "checked_in" -> AppointmentStatus.CHECKED_IN.label
                 "in_progress" -> AppointmentStatus.IN_PROGRESS.label
                 "completed" -> AppointmentStatus.COMPLETED.label
+                "no_show" -> AppointmentStatus.NO_SHOW.label
                 "skipped" -> AppointmentStatus.SKIPPED.label
                 "cancelled", "canceled" -> AppointmentStatus.CANCELLED.label
                 else -> AppointmentStatus.PENDING.label
@@ -75,6 +95,7 @@ object ClinicAppointmentsMockRepository {
             val category = when {
                 statusCode == "completed" -> AppointmentCategory.COMPLETED.label
                 statusCode == "cancelled" || statusCode == "canceled" -> AppointmentCategory.CANCELLED.label
+                statusCode == "no_show" || date < today -> AppointmentCategory.PAST.label
                 date == today -> AppointmentCategory.TODAY.label
                 else -> AppointmentCategory.UPCOMING.label
             }
@@ -84,6 +105,12 @@ object ClinicAppointmentsMockRepository {
             ClinicAppointment(
                 patientName = row["patient_name"]?.toString().orEmpty(),
                 phone = row["phone"]?.toString().orEmpty(),
+                periodId = row["period_id"]?.toString().orEmpty(),
+                position = (row["queue_position"] as? Number ?: row["queue_number"] as? Number)?.toDouble() ?: 0.0,
+                started = row["started_at"] != null,
+                cancellation = row.cancellationDetails(),
+                skipReason = row["skip_reason"] as? String,
+                arrival = row["checked_in_at"]?.toString().orEmpty(),
                 time = time,
                 queueNumber = (row["queue_number"] as? Number)?.toInt() ?: 0,
                 source = if (sourceCode == "online") AppointmentSource.APP.label else AppointmentSource.DIRECT.label,
@@ -95,7 +122,11 @@ object ClinicAppointmentsMockRepository {
                 appointmentId = row["id"]?.toString().orEmpty(),
                 reference = row["reference"]?.toString().orEmpty(),
                 patientId = row["patient_profile_id"]?.toString(),
-                scheduledCategory = if (date == today) AppointmentCategory.TODAY.label else AppointmentCategory.UPCOMING.label
+                scheduledCategory = when {
+                    date == today -> AppointmentCategory.TODAY.label
+                    date < today -> AppointmentCategory.PAST.label
+                    else -> AppointmentCategory.UPCOMING.label
+                }
             )
         }
         appointments.clear()
@@ -112,8 +143,8 @@ object ClinicAppointmentsMockRepository {
                 it.appointmentId != currentQueueId.value &&
                 it.category != AppointmentCategory.CANCELLED.label &&
                 it.category != AppointmentCategory.COMPLETED.label &&
-                it.status != AppointmentStatus.SKIPPED.label
-        }.sortedBy { it.queueNumber }
+                it.status == AppointmentStatus.CHECKED_IN.label
+        }.sortedWith(compareBy({ it.periodId }, { it.position }, { it.arrival }, { it.queueNumber }))
 
     fun findById(appointmentId: String): ClinicAppointment? = appointments.firstOrNull { it.appointmentId == appointmentId }
     fun findByPhone(phone: String): ClinicAppointment? = appointments.firstOrNull { it.phone == phone }
@@ -136,7 +167,7 @@ object ClinicAppointmentsMockRepository {
     }
 
     fun startConsultation(appointmentId: String): Boolean {
-        if (currentQueueId.value != null && currentQueueId.value != appointmentId) return false
+        if (currentQueueId.value != null || waitingQueue.firstOrNull()?.appointmentId != appointmentId) return false
         return updateStatus(appointmentId, AppointmentStatus.IN_PROGRESS)
     }
 
@@ -162,15 +193,16 @@ object ClinicAppointmentsMockRepository {
         val index = appointments.indexOfFirst { it.appointmentId == appointmentId }
         if (index < 0) return false
         val appointment = appointments[index]
+        if (appointment.statusCode != "checked_in") return false
         appointments[index] = appointment.copy(
-            queueNumber = (appointments.maxOfOrNull { it.queueNumber } ?: 0) + 1,
-            status = AppointmentStatus.PENDING.label,
+            position = appointments.filter { it.periodId == appointment.periodId && it.appointmentDate == appointment.appointmentDate }
+                .maxOf { it.position } + 0.5,
             updatedAt = System.currentTimeMillis()
         )
         return true
     }
 
-    fun promoteNextPatient(): Boolean {
+    private fun promoteNextPatient(): Boolean {
         val next = waitingQueue.firstOrNull() ?: run { currentQueueId.value = null; return false }
         currentQueueId.value = next.appointmentId
         val index = appointments.indexOfFirst { it.appointmentId == next.appointmentId }

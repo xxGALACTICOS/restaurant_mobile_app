@@ -56,6 +56,7 @@ class ClinicSearchActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ClinicSearchScreen(vm: ClinicSearchViewModel, onHome: () -> Unit, onOpen: (String) -> Unit, initialFilters: Boolean = false) {
+    RefreshBookingsOnReturn()
     var showFilters by remember { mutableStateOf(initialFilters) }
     var mapMode by remember { mutableStateOf(false) }
     val results = vm.results()
@@ -108,7 +109,11 @@ fun ClinicSearchScreen(vm: ClinicSearchViewModel, onHome: () -> Unit, onOpen: (S
 private fun SearchClinicCard(clinic: ClinicSummary, onClick: () -> Unit) {
     AppCard(Modifier.fillMaxWidth(), onClick = onClick) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(clinic.doctor, style = MaterialTheme.typography.titleMedium)
+            com.example.myapplication.data.repository.rememberPhoto(clinic.imagePath)?.let {
+                androidx.compose.foundation.Image(it, clinic.name, Modifier.size(48.dp), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(clinic.doctor, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             AppBadge(if (!clinic.openNow) "مغلق الآن" else if (clinic.waitingMinutes > 30) "مزدحم" else "متاح الآن",
                 tone = if (!clinic.openNow) BadgeTone.Neutral else if (clinic.waitingMinutes > 30) BadgeTone.Warning else BadgeTone.Success)
         }

@@ -28,3 +28,6 @@ local.properties
 # Required Android XML files
 !app/src/main/AndroidManifest.xml
 !app/src/main/res/**/*.xml
+
+/staging.properties
+!/app/src/debug/res/values/strings.xml

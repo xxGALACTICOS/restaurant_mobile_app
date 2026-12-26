@@ -49,7 +49,7 @@ class PatientDataViewModel(
     fun refresh() = action { refreshAllData() }
     fun toggleFavorite(id: Int) = action { favorites.toggle(id) }
     fun removeFavorite(id: Int) = action { favorites.remove(id) }
-    fun cancelBooking(reference: String) = action { bookings.cancel(reference) }
+    fun cancelBooking(reference: String, reason: String? = null) = action { bookings.cancel(reference, reason) }
     fun submitReview(reference: String, rating: Int, comment: String) {
         if (loading) return
         loading = true

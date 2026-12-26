@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import queue
+import re
 import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator
@@ -11,6 +12,8 @@ from google.genai import types
 from agent.auth import Role, UserContext
 from agent.config import Settings
 from agent.tools import build_tools_for_user
+from agent.tools.booking_flow import BookingFlow
+from agent.tools.common import utc_today_iso
 
 ROLE_SYSTEM_INSTRUCTIONS: dict[Role, str] = {
     "patient": """\
@@ -25,7 +28,7 @@ Guidelines:
 - Use the provided tools for live Supabase data; never invent clinics, ratings, queue \
 numbers, prices, or appointments.
 - Before creating, cancelling, or reviewing an appointment, make sure you have the exact \
-required details (clinic ID, YYYY-MM-DD date, period_id like morning/evening/night, or \
+required details (clinic ID, YYYY-MM-DD date, exact server window_id like 09:00-13:00, or \
 appointment ID/reference) — ask if anything is ambiguous.
 - NEVER diagnose conditions or prescribe medication. Always advise the patient to \
 consult their doctor for medical decisions or urgent symptoms.
@@ -121,6 +124,16 @@ class BasicAgent:
         self.system_instruction = (
             system_instruction or ROLE_SYSTEM_INSTRUCTIONS[user.role]
         )
+        self.booking_flow = BookingFlow()
+        self.system_instruction += (
+            "\nCairo date at session start: " + utc_today_iso() +
+            ". Only offer exact window_id values returned by get_clinic_availability. "
+            "Show times in 12-hour format. Ask for missing clinic, date or period. "
+            "Appointment creation and cancellation tools only prepare proposals. "
+            "A pending appointment already exists. Never say awaiting system confirmation. Always query get_my_appointments for current status. "
+            "Never claim success or invent a confirmation code. Only the server confirms. "
+            "Do not invent a cancellation reason. For clinic cancellation ask for the reason first."
+        )
         self._external_on_tool_call = on_tool_call
         self._turn_tool_calls: list[dict[str, Any]] = []
         self._event_sink: queue.Queue[Any] | None = None
@@ -132,6 +145,7 @@ class BasicAgent:
                 user=self.user,
                 settings=self.settings,
                 supabase_client=supabase_client,
+                booking_flow=self.booking_flow,
                 on_tool_call=self._handle_tool_call,
             ),
             *(extra_tools or []),
@@ -190,13 +204,51 @@ class BasicAgent:
                 kwargs["history"] = gemini_history
         return self.client.chats.create(**kwargs)
 
+    def _patient_reply(self, generated: str) -> str:
+        # Only a direct confirmation turn can report a mutation.
+        if self.booking_flow.reply:
+            return self.booking_flow.reply
+        if self.user.role == "patient":
+            from agent.tools.patient_menu import normalize
+            response = normalize(generated)
+            menu = self.booking_flow.menu
+            calls = [c["args"] for c in self._turn_tool_calls if c["name"] == "get_clinic_availability"]
+            # Do not let a model-authored calendar override actual slot dates.
+            dated = re.search(r"\b\d{1,4}[-/]\d{1,2}[-/]\d{1,4}\b", response)
+            if menu and (calls or dated):
+                self.booking_flow.pending = None
+                self.booking_flow.actions = {}
+                menu.options = {}
+                try:
+                    ids = {int(c["clinic_id"]) for c in calls}
+                    if len(ids) == 1:
+                        return menu.periods(ids.pop())
+                    if not calls and any(term in response for term in ("حجزك", "حجوزاتك", "حجزت", "موعدك")):
+                        return menu.appointments("list")
+                    if not calls and menu.clinic_id is not None:
+                        return menu.periods(menu.clinic_id)
+                    return menu.clinics()
+                except Exception:
+                    return "تعذر قراءة الفترات المتاحة. افتح حجز جديد وحاول مرة أخرى."
+            if any(phrase in response for phrase in (
+                "تاكيد النظام", "تاكيد من النظام", "تم الحجز", "تم حجز", "تم تاكيد الحجز",
+                "تم الغاء الحجز", "تم الغاء حجز", "حجزتلك", "حجزت لك", "تم تسجيل حجز",
+            )):
+                if self.booking_flow.pending:
+                    return "الطلب لم يُنفذ بعد. راجع العرض واضغط زر التأكيد للتنفيذ."
+                return self.booking_flow.menu.handle("حجوزاتي")
+        return generated
+
     def ask_with_trace(self, message: str) -> AgentTurnResult:
         """Send a message and return both the reply and executed tool calls."""
         with self._turn_lock:
             self._turn_tool_calls = []
+            direct = self.booking_flow.receive(message)
+            if direct is not None:
+                return AgentTurnResult(reply=direct, tool_calls=[])
             response = self._chat.send_message(message)
             return AgentTurnResult(
-                reply=(response.text or "").strip(),
+                reply=self._patient_reply((response.text or "").strip()),
                 tool_calls=list(self._turn_tool_calls),
             )
 
@@ -210,16 +262,23 @@ class BasicAgent:
                 self._event_sink = event_queue
                 full_parts: list[str] = []
                 try:
-                    for chunk in self._chat.send_message_stream(message):
-                        text = _extract_chunk_text(chunk)
-                        if text:
-                            full_parts.append(text)
-                            event_queue.put({"event": "delta", "data": {"text": text}})
+                    direct = self.booking_flow.receive(message)
+                    if direct is None:
+                        for chunk in self._chat.send_message_stream(message):
+                            text = _extract_chunk_text(chunk)
+                            if text:
+                                full_parts.append(text)
+                                if self.user.role != "patient" and self.booking_flow.reply is None:
+                                    event_queue.put({"event": "delta", "data": {"text": text}})
+                    reply = direct or self._patient_reply("".join(full_parts).strip())
+                    if direct or self.booking_flow.reply or self.user.role == "patient":
+                        event_queue.put({"event": "delta", "data": {"text": reply}})
                     event_queue.put(
                         {
                             "event": "done",
                             "data": {
-                                "reply": "".join(full_parts).strip(),
+                                "reply": reply,
+                                "actions": dict(self.booking_flow.actions),
                                 "tool_calls": list(self._turn_tool_calls),
                             },
                         }
@@ -246,5 +305,9 @@ class BasicAgent:
     def reset(self) -> None:
         """Reset conversation history while keeping tools and configuration."""
         with self._turn_lock:
+            self.booking_flow.pending = None
+            if self.booking_flow.menu:
+                self.booking_flow.menu.options = {}
+                self.booking_flow.menu.clinic_id = None
             self._initial_history = []
             self._chat = self._create_chat(include_history=False)

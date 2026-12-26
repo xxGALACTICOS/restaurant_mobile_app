@@ -26,6 +26,7 @@ object SupabaseRuntime {
         require(BuildConfig.SUPABASE_PUBLISHABLE_KEY.isNotBlank()) {
             "Supabase publishable key is missing. Add supabase.publishableKey to mobile/app/local.properties."
         }
+        com.example.myapplication.data.repository.ProfilePhotos.resolver = context.applicationContext.contentResolver
         store = SessionStore(context.applicationContext)
         val client = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
             val original = chain.request()
@@ -35,7 +36,7 @@ object SupabaseRuntime {
                 path.endsWith("/auth/v1/recover")
             val request = original.newBuilder()
                 .header("apikey", BuildConfig.SUPABASE_PUBLISHABLE_KEY)
-                .header("Accept", "application/json")
+                .header("Accept", if (path.startsWith("/storage/")) "*/*" else "application/json")
             if (!isUnauthEndpoint) {
                 store.accessToken()?.takeIf { it.isNotBlank() }?.let {
                     request.header("Authorization", "Bearer $it")

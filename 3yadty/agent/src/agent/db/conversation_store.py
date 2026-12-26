@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from contextlib import closing
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -74,7 +75,7 @@ class _SqliteConversationBackend:
         return conn
 
     def _init_schema(self) -> None:
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn, conn:
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS agent_conversations (
@@ -103,7 +104,7 @@ class _SqliteConversationBackend:
             )
 
     def get_conversation(self, user_id: str, session_id: str) -> dict[str, Any] | None:
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn, conn:
             row = conn.execute(
                 "SELECT * FROM agent_conversations WHERE id = ? AND user_id = ? LIMIT 1",
                 (session_id, user_id),
@@ -117,7 +118,7 @@ class _SqliteConversationBackend:
         title: str = "",
     ) -> dict[str, Any]:
         now = _utc_now_iso()
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn, conn:
             existing = conn.execute(
                 "SELECT * FROM agent_conversations WHERE id = ? LIMIT 1",
                 (session_id,),
@@ -166,7 +167,7 @@ class _SqliteConversationBackend:
         now = _utc_now_iso()
         msg_id = str(uuid.uuid4())
         tools = list(tool_calls or [])
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn, conn:
             conn.execute(
                 """
                 INSERT INTO agent_messages
@@ -219,7 +220,7 @@ class _SqliteConversationBackend:
         role: str | None = None,
         limit: int = 30,
     ) -> list[dict[str, Any]]:
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn, conn:
             if role:
                 rows = conn.execute(
                     """
@@ -252,7 +253,7 @@ class _SqliteConversationBackend:
         session_id: str,
         limit: int = 200,
     ) -> list[dict[str, Any]] | None:
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn, conn:
             conv = conn.execute(
                 "SELECT id FROM agent_conversations WHERE id = ? AND user_id = ? LIMIT 1",
                 (session_id, user_id),
@@ -281,7 +282,7 @@ class _SqliteConversationBackend:
             return out
 
     def delete_conversation(self, user_id: str, session_id: str) -> bool:
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn, conn:
             cur = conn.execute(
                 "DELETE FROM agent_conversations WHERE id = ? AND user_id = ?",
                 (session_id, user_id),

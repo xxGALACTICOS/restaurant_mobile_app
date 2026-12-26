@@ -1,6 +1,6 @@
 package com.example.myapplication.presentation.viewmodels.patient
 
-import com.example.myapplication.domain.models.BookingEstimate
+import com.example.myapplication.domain.repository.BookingSlot
 import com.example.myapplication.domain.models.BookingRequest
 import com.example.myapplication.domain.models.PatientBooking
 import com.example.myapplication.domain.repository.BookingRepository
@@ -20,9 +20,6 @@ import org.junit.Test
 import org.mockito.Mock
 import org.mockito.Mockito.*
 import org.mockito.MockitoAnnotations
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class BookingViewModelTest {
@@ -67,33 +64,43 @@ class BookingViewModelTest {
         verifyNoInteractions(repository)
     }
 
+    private val slot = BookingSlot("2030-04-12", "13:00-15:00", 3, 25)
+
     @Test
-    fun expectedQueueReturnsEstimatedQueueNumber() {
-        // Arrange
-        val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        val request = BookingRequest(clinic.id, date, "evening", "Ahmed", "")
-        `when`(repository.estimate(request)).thenReturn(BookingEstimate(3, 25))
-
-        // Act
-        val result = vm.expectedQueue(clinic)
-
-        // Assert
-        assertEquals(3, result)
-        verify(repository, times(1)).estimate(request)
+    fun usesServerWindowsAndEstimate() = runTest {
+        val later = slot.copy(window = "16:00-21:00")
+        val tomorrow = slot.copy(date = "2030-04-13", number = 1)
+        `when`(repository.slots(clinic.id)).thenReturn(listOf(slot, later, tomorrow))
+        vm.refresh(clinic)
+        advanceUntilIdle()
+        assertEquals(3, vm.selected?.number)
+        assertEquals(25, vm.selected?.waitMinutes)
+        assertEquals(2, vm.dates.size)
+        vm.select(later)
+        assertEquals(later, vm.selected)
+        vm.chooseDate(tomorrow.date)
+        assertEquals(tomorrow, vm.selected)
     }
 
     @Test
-    fun expectedWaitReturnsEstimatedWaitingMinutes() {
-        // Arrange
-        val request = bookingRequest()
-        `when`(repository.estimate(request)).thenReturn(BookingEstimate(3, 25))
-
-        // Act
-        val result = vm.expectedWait(clinic)
-
-        // Assert
-        assertEquals(25, result)
-        verify(repository, times(1)).estimate(request)
+    fun emptyOrFailedRefreshClearsSelection() = runTest {
+        `when`(repository.slots(clinic.id)).thenReturn(listOf(slot)).thenReturn(emptyList())
+            .thenThrow(RuntimeException("offline"))
+        vm.refresh(clinic)
+        advanceUntilIdle()
+        vm.refresh(clinic)
+        advanceUntilIdle()
+        assertNull(vm.selected)
+        assertTrue(vm.loaded)
+        vm.confirm(clinic)
+        assertNotNull(vm.error)
+        vm.refresh(clinic)
+        advanceUntilIdle()
+        assertFalse(vm.loaded)
+        assertNull(vm.selected)
+        assertNotNull(vm.error)
+        verify(repository, times(3)).slots(clinic.id)
+        verifyNoMoreInteractions(repository)
     }
 
     @Test
@@ -129,6 +136,9 @@ class BookingViewModelTest {
     @Test
     fun confirmCreatesBookingSuccessfully() = runTest {
         // Arrange
+        `when`(repository.slots(clinic.id)).thenReturn(listOf(slot))
+        vm.refresh(clinic)
+        advanceUntilIdle()
         val request = bookingRequest()
         val booking = sampleBooking(request)
         `when`(repository.create(request)).thenReturn(booking)
@@ -147,6 +157,9 @@ class BookingViewModelTest {
     @Test
     fun confirmShowsErrorWhenBookingFails() = runTest {
         // Arrange
+        `when`(repository.slots(clinic.id)).thenReturn(listOf(slot))
+        vm.refresh(clinic)
+        advanceUntilIdle()
         val request = bookingRequest()
         `when`(repository.create(request)).thenThrow(RuntimeException("Booking failed"))
 
@@ -155,7 +168,8 @@ class BookingViewModelTest {
         advanceUntilIdle()
 
         // Assert
-        assertEquals("Booking failed", vm.error)
+        assertNotNull(vm.error)
+        assertNull(vm.selected)
         assertNull(vm.confirmed)
         assertFalse(vm.loading)
         verify(repository, times(1)).create(request)
@@ -164,6 +178,9 @@ class BookingViewModelTest {
     @Test
     fun confirmPreventsDuplicateBookingWhileLoading() = runTest {
         // Arrange
+        `when`(repository.slots(clinic.id)).thenReturn(listOf(slot))
+        vm.refresh(clinic)
+        advanceUntilIdle()
         val request = bookingRequest()
         val booking = sampleBooking(request)
         `when`(repository.create(request)).thenReturn(booking)
@@ -181,8 +198,7 @@ class BookingViewModelTest {
     }
 
     private fun bookingRequest(): BookingRequest {
-        val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        return BookingRequest(clinic.id, date, "evening", "Ahmed", "")
+        return BookingRequest(clinic.id, slot.date, slot.window, "Ahmed", "")
     }
 
     private fun sampleBooking(request: BookingRequest) = PatientBooking(

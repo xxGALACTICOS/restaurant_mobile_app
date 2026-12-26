@@ -1,6 +1,6 @@
 package com.example.myapplication.presentation.screens.clinic
 
-import android.app.DatePickerDialog
+import com.example.myapplication.core.HoursDisplay
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -27,11 +27,9 @@ import com.example.myapplication.data.repository.ClinicAppointmentsMockRepositor
 import com.example.myapplication.data.repository.SupabaseDataRepository
 import com.example.myapplication.ui.theme.MyApplicationTheme
 import com.example.myapplication.core.InputValidation
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Locale
 
-private data class MockPatient(
+private data class PatientChoice(
+    val id: String,
     val name: String,
     val phone: String
 )
@@ -54,63 +52,31 @@ class AddManualAppointmentActivity : ComponentActivity() {
                     initialPatientName = existingAppointment?.patientName ?: intent.getStringExtra("patient_name").orEmpty(),
                     initialPhone = existingAppointment?.phone ?: intent.getStringExtra("patient_phone").orEmpty(),
                     initialDate = existingAppointment?.appointmentDate.orEmpty(),
-                    initialPeriod = when {
-                        existingAppointment?.time.equals("evening", true) || existingAppointment?.time?.startsWith("14") == true ->
-                            "الفترة المسائية (02:00 م – 06:00 م)"
-                        existingAppointment?.time.equals("night", true) || existingAppointment?.time?.startsWith("18") == true ->
-                            "الفترة الليلية (06:30 م – 10:00 م)"
-                        else -> existingAppointment?.time.orEmpty()
-                    },
+                    initialPeriod = existingAppointment?.periodId.orEmpty(),
                     initialPrice = existingAppointment?.price.orEmpty(),
                     initialNotes = existingAppointment?.notes.orEmpty(),
                     onBack = { finish() },
-                    onSave = { editId, patientName, phone, date, period, price, notes, _, onComplete ->
+                    onSave = { editId, patientName, phone, date, period, price, notes, selectedId, onComplete ->
                         lifecycleScope.launch {
                             try {
-                                if (editId != null) {
-                                    SupabaseDataRepository.updateAppointment(editId, mapOf(
-                                        "patient_name" to patientName,
-                                        "phone" to phone,
-                                        "appointment_date" to date,
-                                        "period_id" to if (period.contains("02:00")) "evening" else "night",
-                                        "visit_price" to price.toDouble(),
-                                        "notes" to notes
-                                    ))
-                                } else {
-                                    val clinicId = SupabaseDataRepository.currentClinicId()
-                                    SupabaseDataRepository.createClinicBooking(
-                                        clinicId, date, if (period.contains("02:00")) "evening" else "night",
-                                        patientName, notes, phone, price.toDouble()
-                                    )
-                                }
-                                ClinicAppointmentsMockRepository.refreshFromSupabase()
-                                onComplete(null)
-                                Toast.makeText(this@AddManualAppointmentActivity, "تم حفظ الموعد بنجاح.", Toast.LENGTH_SHORT).show()
-                                finish()
-                            } catch (error: Exception) {
-                                val message = error.message ?: "تعذر حفظ الموعد."
+                                SupabaseDataRepository.saveClinicVisit(editId, patientName, phone, date, period, price, notes, selectedId)
+                            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                            catch (error: Exception) {
+                                val message = if (error is com.example.myapplication.data.repository.SupabaseDataException)
+                                    error.message ?: "تعذر حفظ الموعد."
+                                else "تعذر التحقق من الحفظ. راجع الحجوزات قبل إعادة المحاولة."
                                 onComplete(message)
                                 Toast.makeText(this@AddManualAppointmentActivity, message, Toast.LENGTH_LONG).show()
+                                return@launch
                             }
+                            val message = try {
+                                ClinicAppointmentsMockRepository.refreshFromSupabase()
+                                "تم حفظ الموعد بنجاح."
+                            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                            catch (_: Exception) { "تم حفظ الموعد. حدّث قائمة الحجوزات لعرضه." }
+                            Toast.makeText(this@AddManualAppointmentActivity, message, Toast.LENGTH_LONG).show()
+                            finish()
                         }
-                    },
-                    onPickDate = { currentDate, onDateSelected ->
-                        val calendar = Calendar.getInstance()
-                        if (InputValidation.isValidIsoDate(currentDate)) {
-                            val parsedDate = SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(currentDate)
-                            if (parsedDate != null) calendar.time = parsedDate
-                        }
-                        DatePickerDialog(
-                            this,
-                            { _, year, month, day ->
-                                onDateSelected(String.format(Locale.US, "%04d-%02d-%02d", year, month + 1, day))
-                            },
-                            calendar.get(Calendar.YEAR),
-                            calendar.get(Calendar.MONTH),
-                            calendar.get(Calendar.DAY_OF_MONTH)
-                        ).apply {
-                            datePicker.minDate = System.currentTimeMillis() - 1000
-                        }.show()
                     }
                 )
             }
@@ -129,30 +95,46 @@ private fun AddManualAppointmentScreen(
     initialPrice: String,
     initialNotes: String,
     onBack: () -> Unit,
-    onSave: (String?, String, String, String, String, String, String, Boolean, (String?) -> Unit) -> Unit,
-    onPickDate: (String, (String) -> Unit) -> Unit
+    onSave: (String?, String, String, String, String, String, String, String?, (String?) -> Unit) -> Unit
 ) {
-    var patients by remember { mutableStateOf<List<MockPatient>>(emptyList()) }
+    var patients by remember { mutableStateOf<List<PatientChoice>>(emptyList()) }
     LaunchedEffect(Unit) {
         runCatching {
             com.example.myapplication.data.repository.ClinicPatientsMockRepository.refreshFromSupabase()
-            patients = com.example.myapplication.data.repository.ClinicPatientsMockRepository.patients.map { MockPatient(it.fullName, it.phone) }
+            patients = com.example.myapplication.data.repository.ClinicPatientsMockRepository.patients.map { PatientChoice(it.patientId, it.fullName, it.phone) }
         }
     }
+    var chosen by remember { mutableStateOf<PatientChoice?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var patientName by remember { mutableStateOf(initialPatientName) }
     var phone by remember { mutableStateOf(initialPhone) }
-    var appointmentDate by remember {
-        mutableStateOf(initialDate.ifBlank { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Calendar.getInstance().time) })
+    var appointmentDate by remember { mutableStateOf(initialDate) }
+    var price by remember { mutableStateOf(initialPrice) }
+    var selectedPeriod by remember { mutableStateOf(initialPeriod) }
+    var dateExpanded by remember { mutableStateOf(false) }
+    var windows by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
+    var reload by remember { mutableIntStateOf(0) }
+    var loading by remember { mutableStateOf(true) }
+    var loadFailed by remember { mutableStateOf(false) }
+    LaunchedEffect(reload) {
+        loading = true
+        loadFailed = false
+        windows = emptyMap()
+        try {
+            val available = SupabaseDataRepository.clinicWindows(appointmentId)
+            windows = available
+            if (appointmentDate.isBlank()) appointmentDate = available.keys.firstOrNull().orEmpty()
+            if (selectedPeriod !in available[appointmentDate].orEmpty()) selectedPeriod = ""
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { loadFailed = true }
+        finally { loading = false }
     }
-    var price by remember { mutableStateOf(initialPrice.ifBlank { "300" }) }
-    var selectedPeriod by remember { mutableStateOf(initialPeriod.ifBlank { "الفترة المسائية (02:00 م – 06:00 م)" }) }
-    var periodExpanded by remember { mutableStateOf(false) }
+    val options = windows[appointmentDate].orEmpty()
     var notes by remember { mutableStateOf(initialNotes) }
     LaunchedEffect(Unit) {
         if (initialPrice.isBlank()) runCatching {
             val clinic = SupabaseDataRepository.clinic(SupabaseDataRepository.currentClinicId())
-            price = clinic?.get("price")?.toString() ?: price
+            if (price.isBlank()) price = clinic?.get("price")?.toString().orEmpty()
         }
     }
     var patientError by remember { mutableStateOf<String?>(null) }
@@ -186,18 +168,20 @@ private fun AddManualAppointmentScreen(
                         notesError = if (notes.trim().length > 1000) "الملاحظات يجب ألا تتجاوز 1000 حرف" else null
                         dateError = if (!InputValidation.isValidIsoDate(appointmentDate)) "تاريخ الموعد غير صحيح" else null
                         if (patientError == null && phoneError == null && priceError == null && notesError == null && dateError == null) {
-                            val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Calendar.getInstance().time)
                             saving = true
                             saveError = null
-                            onSave(appointmentId, patientName.trim(), phone.trim(), appointmentDate, selectedPeriod, price.trim(), notes.trim(), appointmentDate == today) { error ->
+                            val selectedId = chosen?.takeIf { it.name == patientName.trim() && it.phone == phone.trim() }?.id
+                            onSave(appointmentId, patientName.trim(), phone.trim(), appointmentDate, selectedPeriod,
+                                price.trim(), notes.trim(), selectedId) { error ->
                                 saving = false
                                 saveError = error
+                                if (error != null) reload++
                             }
                         }
                     },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).height(52.dp),
                     shape = RoundedCornerShape(12.dp),
-                    enabled = !saving
+                    enabled = !saving && !loading && selectedPeriod in options
                 ) {
                     Text(if (saving) "جارٍ الحفظ..." else if (appointmentId == null) "إضافة الموعد" else "حفظ التعديلات", style = MaterialTheme.typography.titleMedium)
                 }
@@ -251,9 +235,10 @@ private fun AddManualAppointmentScreen(
                         filteredPatients.forEach { patient ->
                             TextButton(
                                 onClick = {
+                                    chosen = patient
                                     patientName = patient.name
                                     phone = patient.phone
-                                    searchQuery = patient.name
+                                    searchQuery = ""
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -300,15 +285,27 @@ private fun AddManualAppointmentScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
                             Column(Modifier.weight(1f)) {
                                 Text("تاريخ الموعد", style = MaterialTheme.typography.labelMedium)
-                                OutlinedButton(
-                                    onClick = { onPickDate(appointmentDate) { appointmentDate = it; dateError = null } },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 12.dp),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) {
-                                    Icon(Icons.Outlined.CalendarMonth, contentDescription = null)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(appointmentDate, style = MaterialTheme.typography.bodySmall)
+                                Box {
+                                    OutlinedButton(
+                                        onClick = { dateExpanded = true },
+                                        enabled = !saving && windows.isNotEmpty(),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentPadding = PaddingValues(horizontal = 6.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.CalendarMonth, contentDescription = null)
+                                        Text(appointmentDate.ifBlank { "اختر اليوم" })
+                                    }
+                                    DropdownMenu(dateExpanded, { dateExpanded = false }) {
+                                        windows.keys.forEach { date ->
+                                            DropdownMenuItem(text = { Text(date) }, onClick = {
+                                                if (appointmentDate != date) selectedPeriod = ""
+                                                appointmentDate = date
+                                                dateError = null
+                                                dateExpanded = false
+                                                saveError = null
+                                            })
+                                        }
+                                    }
                                 }
                                 dateError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                             }
@@ -327,36 +324,23 @@ private fun AddManualAppointmentScreen(
                             }
                         }
 
-                        Column {
-                            Text("فترة الحجز", style = MaterialTheme.typography.labelMedium)
-                            ExposedDropdownMenuBox(
-                                expanded = periodExpanded,
-                                onExpandedChange = { periodExpanded = !periodExpanded }
-                            ) {
-                                OutlinedTextField(
-                                    value = selectedPeriod,
-                                    onValueChange = {},
-                                    readOnly = true,
-                                    modifier = Modifier.fillMaxWidth().menuAnchor(),
-                                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = periodExpanded) },
-                                    shape = RoundedCornerShape(12.dp)
-                                )
-                                ExposedDropdownMenu(
-                                    expanded = periodExpanded,
-                                    onDismissRequest = { periodExpanded = false }
-                                ) {
-                                    listOf(
-                                        "الفترة المسائية (02:00 م – 06:00 م)",
-                                        "الفترة الليلية (06:30 م – 10:00 م)"
-                                    ).forEach { period ->
-                                        DropdownMenuItem(
-                                            text = { Text(period) },
-                                            onClick = { selectedPeriod = period; periodExpanded = false }
-                                        )
-                                    }
+                        Text("الفترة بتوقيت القاهرة", style = MaterialTheme.typography.titleMedium)
+                        when {
+                            loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                            loadFailed -> Text("تعذر تحميل المواعيد. تحقق من الاتصال.")
+                            windows.isEmpty() -> Text("لا توجد مواعيد متاحة. راجع ساعات العمل والإغلاق والحد اليومي.")
+                            options.isEmpty() -> Text("اليوم السابق لم يعد متاحًا. اختر يومًا آخر.")
+                            else -> {
+                                if (appointmentId != null && selectedPeriod.isBlank())
+                                    Text("اختر الفترة المناسبة قبل حفظ التعديلات.")
+                                options.forEach { period ->
+                                    FilterChip(selectedPeriod == period,
+                                        { selectedPeriod = period; saveError = null },
+                                        enabled = !saving, label = { Text(HoursDisplay.window(period)) })
                                 }
                             }
                         }
+                        TextButton({ reload++ }, enabled = !loading && !saving) { Text("تحديث المواعيد") }
 
                         OutlinedTextField(
                             value = notes,

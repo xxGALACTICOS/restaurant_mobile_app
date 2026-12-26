@@ -14,5 +14,6 @@ data class ClinicSummary(
     val openNow: Boolean,
     val availableToday: Boolean,
     val latitude: Double? = null,
-    val longitude: Double? = null
+    val longitude: Double? = null,
+    val imagePath: String? = null
 )

@@ -20,6 +20,7 @@ def build_tools_for_user(
     *,
     supabase_client: Any | None = None,
     on_tool_call: ToolCallback | None = None,
+    booking_flow: Any | None = None,
 ) -> list[Callable[..., Any]]:
     """Return ONLY the tools authorized for the user's verified role."""
     ctx = ToolContext(
@@ -29,7 +30,12 @@ def build_tools_for_user(
         on_tool_call=on_tool_call,
     )
 
+    if booking_flow is not None:
+        ctx.flow = booking_flow
+
     if user.role == "patient":
+        from agent.tools.patient_menu import PatientMenu
+        ctx.flow.menu = PatientMenu(ctx)
         role_tools = create_patient_tools(ctx)
     elif user.role == "clinic":
         role_tools = create_clinic_tools(ctx)

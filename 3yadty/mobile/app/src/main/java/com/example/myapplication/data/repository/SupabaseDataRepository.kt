@@ -78,6 +78,19 @@ object SupabaseDataRepository {
             if (!response.isSuccessful) {
                 val body = response.errorBody()?.string().orEmpty()
                 val message = when {
+                    body.contains("Cancellation reason required") -> "اكتب سبب الإلغاء."
+                    body.contains("Cancellation reason too long") -> "سبب الإلغاء لا يتجاوز ٣٠٠ حرف."
+                    body.contains("Cancellation not permitted") -> "حالة الحجز لم تعد تسمح بالإلغاء."
+                    body.contains("Queue paused") -> "العيادة مغلقة أو خارج فترة العمل."
+                    body.contains("Window still open") -> "الفترة لم تنته بعد."
+                    body.contains("Consultation in progress") -> "يوجد كشف جارٍ بالفعل."
+                    body.contains("Invalid status transition") || body.contains("Not next in queue") ->
+                        "تغيّر الدور أو حالة الحجز. راجع القائمة المحدّثة."
+                    body.contains("Check patient selection", true) -> "راجع بيانات المريض واختياره قبل حفظ الموعد."
+                    body.contains("Visit cannot be edited", true) -> "يمكن تعديل الحجوزات المعلقة أو المؤكدة فقط."
+                    body.contains("Invalid schedule", true) -> "راجع أوقات العمل والاستراحة وحدود الحجز."
+                    body.contains("Window unavailable", true) ->
+                        "الفترة لم تعد متاحة. حدّث المواعيد واختر فترة جديدة."
                     body.contains("Existing booking", true) ->
                         "لديك حجز قائم يمنع إنشاء حجز آخر. راجع شاشة حجوزاتي قبل محاولة حجز موعد جديد."
                     body.contains("row-level security", true) || body.contains("42501", true) ->
@@ -104,6 +117,19 @@ object SupabaseDataRepository {
         return Gson().fromJson(row, type)
     }
 
+    suspend fun patientSlots(clinicId: Int): List<Map<String, Any?>> {
+        val rows = rpc("patient_booking_slots_v2", mapOf("p_clinic_id" to clinicId))
+        if (rows == null || !rows.isJsonArray) throw SupabaseDataException(500, "تعذر تحميل المواعيد")
+        return rows.asJsonArray.map { it.asRow() }
+    }
+
+    suspend fun bookPatientWindow(request: com.example.myapplication.domain.models.BookingRequest) =
+        rpc("book_patient_window_v2", mapOf(
+            "p_clinic_id" to request.clinicId, "p_date" to request.date,
+            "p_window" to request.periodId, "p_name" to request.patientName.trim(),
+            "p_notes" to request.notes.trim()
+        )).asRow()
+
     suspend fun createClinicBooking(
         clinicId: Long,
         date: String,
@@ -122,24 +148,78 @@ object SupabaseDataRepository {
         "p_price" to price
     )).asRow()
 
+    suspend fun queueState(): List<QueueVisit> {
+        val rows = rpc("queue_clinic_state", emptyMap())?.asJsonArray ?: error("تعذر تحميل الدور")
+        return rows.map { item ->
+            val row = item.asJsonObject
+            fun field(key: String) = row.get(key)?.takeUnless { it.isJsonNull }?.asString.orEmpty()
+            QueueVisit(field("reference"), field("patient_name"), field("queue_number"), field("period_id"),
+                field("status"), field("late").toBoolean(), field("skip_reason"), field("needs_review").toBoolean(),
+                field("visit_date"), field("ended").toBoolean(), field("eligible").toBoolean(), field("blocked"))
+        }
+    }
+
+    suspend fun advanceQueue(expected: String?): String {
+        val result = rpc("queue_next", if (expected == null) emptyMap() else mapOf("p_expected" to expected)).asRow()
+        return when (result["reason"]) {
+            "busy", "stale" -> "تم تحديث الدور بالفعل من جهاز آخر"
+            "closed", "break" -> "الدور متوقف حاليًا"
+            "nobody_present" -> "في انتظار حضور مريض في الفترة الحالية"
+            "review" -> "راجع الحاضرين من الفترة السابقة"
+            else -> "بدأ الكشف • عدد الغائبين الذين تم تجاوزهم: " + (result["skipped"] as? Number)?.toInt()
+        }
+    }
+
+    suspend fun closeWindow(date: String, period: String): String {
+        val count = rpc("queue_close_window", mapOf("p_date" to date, "p_period" to period))?.asInt
+        return "تم تسجيل عدم حضور " + count + " من المرضى"
+    }
+
+    suspend fun cancelBooking(reference: String, reason: String?) {
+        val result = rpc("cancel_booking_v1", mapOf("p_reference" to reference,
+            "p_reason" to reason?.trim().orEmpty())).asRow()
+        check(result["status"] == "cancelled" && result["reference"] == reference) {
+            "تعذر تأكيد إلغاء الحجز"
+        }
+    }
+
     suspend fun changeBookingStatus(reference: String, action: String) {
         rpc("change_booking_status", mapOf("p_reference" to reference, "p_action" to action))
     }
 
     suspend fun saveClinicSchedule(
-        hours: List<Map<String, Any?>>,
-        closed: Boolean,
-        dailyLimit: Int,
-        breakStart: String,
-        breakEnd: String
+        hours: List<Map<String, Any?>>, closed: Boolean, limit: Int, minutes: Int,
+        holidays: List<String>, confirm: Boolean
+    ): Int {
+        val result = rpc("save_week_v3", mapOf(
+            "p_hours" to hours, "p_closed" to closed, "p_limit" to limit,
+            "p_minutes" to minutes, "p_holidays" to holidays, "p_confirm" to confirm
+        )).asRow()
+        if (result["saved"] == true) return 0
+        return (result["affected"] as? Number)?.toInt()?.takeIf { it > 0 }
+            ?: throw SupabaseDataException(500, "تعذر التأكد من حفظ الجدول")
+    }
+
+    suspend fun clinicWindows(editId: String?): Map<String, List<String>> {
+        val args = mutableMapOf<String, Any?>("p_clinic_id" to currentClinicId())
+        if (editId != null) args["p_edit"] = editId
+        val rows = rpc("booking_windows_v3", args)
+        if (rows == null || !rows.isJsonArray) throw SupabaseDataException(500, "تعذر تحميل المواعيد")
+        return rows.asJsonArray.groupBy({ it.asJsonObject["visit_date"].asString },
+            { it.asJsonObject["window_id"].asString })
+    }
+
+    suspend fun saveClinicVisit(
+        editId: String?, name: String, phone: String, date: String, window: String, price: String, notes: String,
+        selectedId: String?
     ) {
-        rpc("save_clinic_schedule", mapOf(
-            "p_hours" to hours,
-            "p_closed" to closed,
-            "p_limit" to dailyLimit,
-            "p_break_start" to breakStart,
-            "p_break_end" to breakEnd
-        ))
+        val args = mutableMapOf<String, Any?>(
+            "p_date" to date, "p_window" to window, "p_name" to name,
+            "p_phone" to phone, "p_price" to price.toBigDecimal(), "p_notes" to notes
+        )
+        if (editId != null) args["p_edit"] = editId
+        if (selectedId != null) args["p_patient"] = selectedId
+        rpc("save_clinic_visit_v3", args).asRow()
     }
 
     suspend fun submitClinicReview(reference: String, rating: Int, comment: String): Boolean {
@@ -243,5 +323,11 @@ object SupabaseDataRepository {
             rows
         }
 }
+
+data class QueueVisit(
+    val reference: String, val name: String, val number: String, val period: String,
+    val status: String, val late: Boolean, val skipReason: String, val review: Boolean,
+    val date: String, val ended: Boolean, val eligible: Boolean, val blocked: String
+)
 
 class SupabaseDataException(val statusCode: Int, message: String) : Exception(message)

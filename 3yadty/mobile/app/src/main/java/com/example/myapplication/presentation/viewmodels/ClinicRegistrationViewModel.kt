@@ -63,11 +63,9 @@ class ClinicRegistrationViewModel(
             try {
                 val registrationMessage = repository.registerClinic(
                     clinicName.trim(), doctorName.trim(), specialization.trim(), phone.trim(), email.trim(), address.trim(),
-                    price.toDouble(), selectedLatitude, selectedLongitude, password
+                    price.toDouble(), selectedLatitude, selectedLongitude, password, imageUri
                 )
-                successMessage = if (imageUri != null) {
-                    "$registrationMessage لم يتم رفع صورة العيادة لأن Storage لم يتم إعداده بعد."
-                } else registrationMessage
+                successMessage = registrationMessage
                 password = ""
                 confirmPassword = ""
             } catch (e: CancellationException) {

@@ -41,7 +41,7 @@ class ClinicAppointmentsMockRepositoryTest {
     }
 
     private fun today(): String {
-        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        return SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("Africa/Cairo") }.format(Date())
     }
 
     private fun createAppointment(
@@ -105,11 +105,55 @@ class ClinicAppointmentsMockRepositoryTest {
     }
 
     @Test
+    fun absentPatientsCannotStart() {
+        val repo = ClinicAppointmentsMockRepository
+        repo.appointments.add(createAppointment("absent", 4))
+        assertFalse(repo.startConsultation("absent"))
+        assertTrue(repo.waitingQueue.isEmpty())
+    }
+
+    @Test
+    fun serverOrderBeatsOriginalNumber() = runTest {
+        `when`(source.currentClinicId()).thenReturn(1L)
+        `when`(source.appointmentsForClinic(1L)).thenReturn(listOf(4,6,7).map { number ->
+            mapOf("appointment_date" to today(), "queue_number" to number, "status" to "checked_in",
+                "queue_position" to if (number == 4) 6.5 else null)
+        })
+        ClinicAppointmentsMockRepository.refreshFromSupabase(source)
+        assertEquals(listOf(6,4,7), ClinicAppointmentsMockRepository.waitingQueue.map { it.queueNumber })
+    }
+
+    @Test
+    fun pastNoShowIsNotUpcomingOrEligible() = runTest {
+        `when`(source.currentClinicId()).thenReturn(1L)
+        `when`(source.appointmentsForClinic(1L)).thenReturn(
+            listOf(mapOf("status" to "no_show", "appointment_date" to "2000-01-01")))
+        ClinicAppointmentsMockRepository.refreshFromSupabase(source)
+        val visit = ClinicAppointmentsMockRepository.appointments.single()
+        assertEquals("no_show", visit.statusCode)
+        assertEquals("PAST", visit.categoryCode)
+        assertFalse(visit.canArrive || visit.canEdit || visit.canCancel)
+    }
+
+    @Test
+    fun cancellationEligibilityUsesAttendanceAndStart() {
+        val booked = createAppointment("A", 1)
+        assertTrue(booked.canCancel)
+        val skipped = booked.copy(status = AppointmentStatus.SKIPPED.label)
+        assertFalse(skipped.canCancel)
+        assertTrue(skipped.copy(skipReason = "absent").canCancel)
+        val manual = skipped.copy(skipReason = "manual", arrival = "10:00")
+        assertTrue(manual.canCancel)
+        assertFalse(manual.copy(started = true).canCancel)
+        assertFalse(booked.copy(status = AppointmentStatus.NO_SHOW.label).canCancel)
+    }
+
+    @Test
     fun testWaitingQueue() {
         ClinicAppointmentsMockRepository.appointments.addAll(
             listOf(
-                createAppointment("A3", 3),
-                createAppointment("A1", 1),
+                createAppointment("A3", 3, AppointmentStatus.CHECKED_IN.label),
+                createAppointment("A1", 1, AppointmentStatus.CHECKED_IN.label),
                 createAppointment(
                     "A4", 4,
                     status = AppointmentStatus.SKIPPED.label
@@ -137,7 +181,7 @@ class ClinicAppointmentsMockRepositoryTest {
     @Test
     fun testUpdateStatus() {
         ClinicAppointmentsMockRepository.appointments.add(
-            createAppointment("A1", 1)
+            createAppointment("A1", 1, AppointmentStatus.CHECKED_IN.label)
         )
 
         val updated = ClinicAppointmentsMockRepository.updateStatus(
@@ -160,8 +204,8 @@ class ClinicAppointmentsMockRepositoryTest {
     fun testStartConsultation() {
         ClinicAppointmentsMockRepository.appointments.addAll(
             listOf(
-                createAppointment("A1", 1),
-                createAppointment("A2", 2)
+                createAppointment("A1", 1, AppointmentStatus.CHECKED_IN.label),
+                createAppointment("A2", 2, AppointmentStatus.CHECKED_IN.label)
             )
         )
 
@@ -183,8 +227,8 @@ class ClinicAppointmentsMockRepositoryTest {
     fun testFinishCurrentConsultation() {
         ClinicAppointmentsMockRepository.appointments.addAll(
             listOf(
-                createAppointment("A1", 1),
-                createAppointment("A2", 2)
+                createAppointment("A1", 1, AppointmentStatus.CHECKED_IN.label),
+                createAppointment("A2", 2, AppointmentStatus.CHECKED_IN.label)
             )
         )
         ClinicAppointmentsMockRepository.startConsultation("A1")
@@ -210,9 +254,9 @@ class ClinicAppointmentsMockRepositoryTest {
     fun testPostponePatient() {
         ClinicAppointmentsMockRepository.appointments.addAll(
             listOf(
-                createAppointment("A1", 1),
-                createAppointment("A2", 2),
-                createAppointment("A3", 3)
+                createAppointment("A1", 1, AppointmentStatus.CHECKED_IN.label),
+                createAppointment("A2", 2, AppointmentStatus.CHECKED_IN.label),
+                createAppointment("A3", 3, AppointmentStatus.CHECKED_IN.label)
             )
         )
 
@@ -221,8 +265,8 @@ class ClinicAppointmentsMockRepositoryTest {
         val missingAppointment = ClinicAppointmentsMockRepository.postponePatient("missing")
 
         assertTrue(postponed)
-        assertEquals(4, result?.queueNumber)
-        assertEquals(AppointmentStatus.PENDING.label, result?.status)
+        assertEquals(1, result?.queueNumber)
+        assertEquals(AppointmentStatus.CHECKED_IN.label, result?.status)
         assertFalse(missingAppointment)
     }
 
@@ -260,7 +304,7 @@ class ClinicAppointmentsMockRepositoryTest {
     @Test
     // MAPS ROWS AND QUEUE
     fun refresh_mapsRowsAndSetsCurrentQueue() = runTest {
-        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val today = today()
         `when`(source.currentClinicId()).thenReturn(1L)
         `when`(source.appointmentsForClinic(1L)).thenReturn(
             listOf(
@@ -273,7 +317,7 @@ class ClinicAppointmentsMockRepositoryTest {
                 mapOf(
                     "id" to "a2", "patient_name" to "محمود", "phone" to "01112345678",
                     "period_id" to "فترة مسائية", "queue_number" to 2, "source" to "manual",
-                    "status" to "in_progress", "appointment_date" to "2026-01-01",
+                    "status" to "in_progress", "appointment_date" to "2099-01-01",
                     "visit_price" to "150"
                 ),
                 mapOf("id" to "a3", "status" to "completed", "appointment_date" to today),

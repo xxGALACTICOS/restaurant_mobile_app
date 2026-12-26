@@ -1,0 +1,1 @@
+select public.t_is((select string_agg(reference||':'||status, ' ' order by queue_number) from public.appointments where queue_number in (3,4,5)),'r3:completed r4:in_progress r5:checked_in','concurrent finish');

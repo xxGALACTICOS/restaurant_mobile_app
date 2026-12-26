@@ -134,6 +134,29 @@ class FakeSupabaseClient:
             k: copy.deepcopy(v) for k, v in (initial_tables or {}).items()
         }
 
+    def rpc(self, name, params):
+        def execute():
+            if name == "patient_booking_slots_v2":
+                rows = [{"visit_date": _today_iso(), "window_id": "18:30-22:00",
+                         "next_number": 4, "wait_minutes": 10}] if params["p_clinic_id"] == 1 else []
+                return SimpleNamespace(data=rows)
+            if name == "booking_queue_info":
+                return SimpleNamespace(data=dict(status="confirmed", queue_number=3, current=2, ahead=1, waiting_minutes=10))
+            if name == "book_quoted_window_v1":
+                if params["p_price"] != self.tables["clinics"][0]["price"]:
+                    raise ValueError("Quote changed")
+                row = dict(id="new-id", reference="new-ref", queue_number=4, patient_profile_id="patient-1",
+                           period_id=params["p_window"], clinic_id=params["p_clinic_id"],
+                           appointment_date=params["p_date"], status="pending", source="online")
+                self.tables["appointments"].append(row)
+                return SimpleNamespace(data=row)
+            if name == "cancel_booking_v1":
+                row = next(r for r in self.tables["appointments"] if r["reference"] == params["p_reference"])
+                row["status"] = "cancelled"
+                return SimpleNamespace(data=row)
+            raise AssertionError(name)
+        return SimpleNamespace(execute=execute)
+
     def table(self, name: str) -> FakeSupabaseQuery:
         return FakeSupabaseQuery(self.tables, name)
 
@@ -456,6 +479,8 @@ class TestDirectoryAndPatientTools(unittest.TestCase):
             supabase_url="https://example.supabase.co",
             supabase_key="dummy-sb-key",
         )
+        from agent.tools.booking_flow import BookingFlow
+        self.flow = BookingFlow()
         self.patient = UserContext(user_id="patient-1", role="patient")
 
     def _patient_tools(self, db: FakeSupabaseClient) -> dict:
@@ -465,8 +490,121 @@ class TestDirectoryAndPatientTools(unittest.TestCase):
                 user=self.patient,
                 settings=self.settings,
                 supabase_client=db,
+                booking_flow=self.flow,
             )
         }
+
+    def test_confirmation_is_bound_to_the_chat_and_price(self):
+        db = _sample_supabase()
+        bot = BasicAgent(user=self.patient, settings=self.settings, supabase_client=db, genai_client=MagicMock())
+        book = next(t for t in bot.tools if t.__name__ == "create_my_appointment")
+        count = len(db.tables["appointments"])
+        def propose(_):
+            book(1, _today_iso(), "18:30-22:00")
+            return SimpleNamespace(text="تم الحجز")
+        bot._chat.send_message.side_effect = propose
+        reply = bot.ask("احجز في العيادة الأولى في الفترة المسائية")
+        code = "تأكيد " + bot.booking_flow.pending[3]
+        self.assertIn(code, reply)
+        self.assertNotIn("تم الحجز", reply)
+        self.assertIn("غير صالح", self.flow.receive(code))
+        db.tables["clinics"][0]["price"] += 1
+        self.assertIn("السعر", list(bot.stream_events(code))[-1]["data"]["reply"])
+        self.assertEqual(count, len(db.tables["appointments"]))
+        self.assertIn("غير صالح", bot.ask(code))
+
+    def test_pending_is_a_saved_visit_not_a_wait_for_system(self):
+        db = _sample_supabase()
+        bot = BasicAgent(user=self.patient, settings=self.settings, supabase_client=db, genai_client=MagicMock())
+        bot._chat.send_message.return_value = SimpleNamespace(text="الحجز منتظر تأكيد النظام")
+        self.assertIn("ref-3", bot.ask("حصل إيه في الموعد؟"))
+        self.assertNotIn("تأكيد النظام", bot.ask("حصل إيه في الموعد؟"))
+
+    def test_cairo_weekdays_and_patient_date_selection(self):
+        from unittest.mock import patch
+        from datetime import date, timedelta
+        from agent.tools.booking_flow import day_label
+        from agent.tools.patient_menu import requested_day, normalize
+        db = _sample_supabase()
+        bot = BasicAgent(user=self.patient, settings=self.settings, supabase_client=db, genai_client=MagicMock())
+        def send(message):
+            return list(bot.stream_events(message))[-1]["data"]
+        self.assertEqual(day_label("2026-12-29"), "الثلاثاء 2026-12-29")
+        self.assertEqual(day_label("2027-01-01"), "الجمعة 2027-01-01")
+        with patch("agent.tools.patient_menu.utc_today_iso", return_value="2026-12-26"), patch(
+                __name__ + "._today_iso", return_value="2026-12-29") as slot_day:
+            for i, name in enumerate(("السبت","الأحد","الاتنين","التلات","الأربعاء","الخميس","الجمعة")):
+                self.assertEqual(requested_day(normalize(name)), (date(2026,12,26) + timedelta(days=i)).isoformat())
+            send("حجز جديد")
+            self.assertIn("الثلاثاء 2026-12-29", send("1")["reply"])
+            missing = send("عايز احجز الاتنين اول فتره")
+            self.assertIn("الاثنين 2026-12-28", missing["reply"])
+            self.assertFalse(missing["actions"])
+            self.assertIn("غير متطابقين", send("احجز الاثنين ٢٩-١٢-٢٠٢٦")["reply"])
+            slot_day.return_value = "2026-12-28"
+            self.assertIn("الاثنين 2026-12-28", send("احجز يوم الاتنين")["reply"])
+            proposal = send("1")
+            self.assertIn("الاثنين 2026-12-28", proposal["reply"])
+            old = proposal["actions"]["تأكيد الحجز"]
+            send("احجز التلات")
+            self.assertIn("غير صالح", send(old)["reply"])
+            send("احجز الاثنين")
+            code = send("1")["actions"]["تأكيد الحجز"]
+            self.assertIn("الاثنين 2026-12-28", send(code)["reply"])
+            self.assertEqual(db.tables["appointments"][-1]["appointment_date"], "2026-12-28")
+        bot._chat.send_message_stream.assert_not_called()
+
+    def test_patient_cancel_followup_with_restricted_columns(self):
+        from unittest.mock import patch
+        db = _sample_supabase()
+        bot = BasicAgent(user=self.patient, settings=self.settings, supabase_client=db, genai_client=MagicMock())
+        original = FakeSupabaseQuery.select
+        def restricted(query, columns="*"):
+            if query._table_name == "appointments" and columns == "*":
+                raise PermissionError("restricted columns")
+            return original(query, columns)
+        def send(message):
+            return list(bot.stream_events(message))[-1]["data"]
+        with patch.object(FakeSupabaseQuery, "select", restricted):
+            self.assertIn("ref-3", send("حجوزاتي")["reply"])
+            change = send("طيب عايز الغي الحجز ده واحجز نفس اليوم الفترة الي بعدها")
+            self.assertIn("تأكيد منفصل", change["reply"])
+            for phrase in ("جرب تلغي الحجز", "جرب الغي الحجز", "عايز الغيه"):
+                proposal = send(phrase)
+                self.assertIn("ref-3", proposal["reply"])
+                code = proposal["actions"]["تأكيد الإلغاء"]
+                self.assertIn("ref-3", send("متلغاش")["reply"])
+                self.assertIn("غير صالح", send(code)["reply"])
+            code = send("عايز ألغيه")["actions"]["تأكيد الإلغاء"]
+            self.assertIn("تم إلغاء", send(code)["reply"])
+        bot._chat.send_message_stream.assert_not_called()
+
+    def test_patient_menu_round_trip_without_model(self):
+        db = _sample_supabase()
+        bot = BasicAgent(user=self.patient, settings=self.settings, supabase_client=db, genai_client=MagicMock())
+        def send(message):
+            event = list(bot.stream_events(message))[-1]
+            self.assertEqual(event["event"], "done", event)
+            return event["data"]
+        self.assertIn("ref-3", send("حجوزاتي")["reply"])
+        self.assertIn("قبلك: 1", send("متابعة الدور")["reply"])
+        cancel = send("الغى الحجز")["actions"]["تأكيد الإلغاء"]
+        self.assertIn("تم إلغاء", send(cancel)["reply"])
+        send("حجز جديد")
+        self.assertIn("6:30", send("اختيار ١")["reply"])
+        proposal = send("اختيار 1")
+        code = proposal["actions"]["تأكيد الحجز"]
+        self.assertIn("تأكيد الحجز", send("تاكيد")["actions"])
+        self.assertIn("تأكيد الحجز", send("تأكيد 0000")["actions"])
+        self.assertFalse(any(r["reference"] == "new-ref" for r in db.tables["appointments"]))
+        receipt = send(code)["reply"]
+        self.assertIn("new-ref", receipt)
+        self.assertIn("مسجّل", receipt)
+        self.assertIn("new-ref", send("عايز أشوف مواعيدي")["reply"])
+        send("إلغاء حجز")
+        send("تراجع")
+        self.assertEqual(db.tables["appointments"][-1]["status"], "pending")
+        bot._chat.send_message_stream.assert_not_called()
 
     def test_directory_list_details_reviews_and_availability(self) -> None:
         db = _sample_supabase()
@@ -495,11 +633,8 @@ class TestDirectoryAndPatientTools(unittest.TestCase):
 
         avail = tools["get_clinic_availability"](clinic_id=1, date=_today_iso())
         self.assertTrue(avail["ok"])
-        self.assertEqual(avail["booked_count"], 3)
-        self.assertEqual(avail["active_queue_count"], 2)
-        self.assertEqual(avail["current_in_progress_queue"], 2)
-        self.assertEqual(avail["remaining_slots"], 22)
-        self.assertEqual(avail["next_queue_number"], 4)
+        self.assertEqual(avail["windows"][0]["next_number"], 4)
+        self.assertFalse(tools["get_clinic_availability"](1, "2099-01-01")["accepting_bookings"])
 
     def test_patient_profile_favorites_queue_booking_cancel_reviews_and_notifications(self) -> None:
         db = _sample_supabase()
@@ -543,18 +678,14 @@ class TestDirectoryAndPatientTools(unittest.TestCase):
             clinic_id=2, date="2026-12-21", period_id="evening"
         )
         self.assertFalse(closed["ok"])
-        self.assertIn("closed", closed["error"])
-
-        # Create booking on open clinic with Arabic period alias
-        created = tools["create_my_appointment"](
-            clinic_id=1,
-            date=_today_iso(),
-            period_id="الفترة الليلية",
-            notes="كشف متابعة",
-        )
-        self.assertTrue(created["ok"])
-        appt = created["appointment"]
-        self.assertEqual(appt["period_id"], "night")
+        self.assertFalse(tools["create_my_appointment"](1, _today_iso(), "night")["ok"])
+        count = len(db.tables["appointments"])
+        proposed = tools["create_my_appointment"](1, _today_iso(), "18:30-22:00")
+        self.assertTrue(proposed["requires_confirmation"])
+        self.assertEqual(count, len(db.tables["appointments"]))
+        self.assertIn("new-ref", self.flow.receive("تأكيد " + self.flow.pending[3]))
+        appt = db.tables["appointments"][-1]
+        self.assertEqual(appt["period_id"], "18:30-22:00")
         self.assertEqual(appt["queue_number"], 4)
         self.assertEqual(appt["patient_profile_id"], "patient-1")
         self.assertEqual(appt["source"], "online")
@@ -572,7 +703,10 @@ class TestDirectoryAndPatientTools(unittest.TestCase):
             appointment_id_or_ref=appt["reference"], reason="ظرف طارئ"
         )
         self.assertTrue(cancelled["ok"])
-        self.assertEqual(cancelled["appointment"]["status"], "cancelled")
+        self.assertTrue(cancelled["requires_confirmation"])
+        self.assertEqual(appt["status"], "pending")
+        self.assertIn("تم إلغاء", self.flow.receive("تأكيد " + self.flow.pending[3]))
+        self.assertEqual(appt["status"], "cancelled")
 
         # Review completed appointment (appt-1) and prevent duplicates
         rev = tools["submit_clinic_review"](

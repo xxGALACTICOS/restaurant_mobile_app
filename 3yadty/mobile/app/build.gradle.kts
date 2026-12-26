@@ -55,9 +55,41 @@ android {
 
     buildTypes {
         debug {
-            buildConfigField("String", "SUPABASE_URL", "\"${supabaseUrl.get()}\"")
-            buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"${supabasePublishableKey.get()}\"")
-            buildConfigField("String", "AGENT_API_URL", "\"${agentApiUrl.get()}\"")
+            // Isolate staging sessions and never fall back to release credentials.
+            applicationIdSuffix = ".staging"
+            versionNameSuffix = "-staging"
+            val staging = Properties().apply {
+                val config = rootProject.file("staging.properties")
+                if (config.isFile) config.inputStream().use { load(it) }
+            }
+            val url = staging.getProperty("supabase.url", "").trim().trimEnd('/')
+            val key = staging.getProperty("supabase.publishableKey", "").trim()
+            val validUrl = url.matches(Regex("https://[a-z0-9]{20}[.]supabase[.]co")) &&
+                url != "https://xdgikrkenolebjqwkygq.supabase.co" &&
+                !url.equals(supabaseUrl.get().trim().trimEnd('/'), ignoreCase = true)
+            val validKey = key.matches(Regex("sb_publishable_[A-Za-z0-9_-]+")) &&
+                key != supabasePublishableKey.get().trim()
+            buildConfigField("String", "SUPABASE_URL", "\"${if (validUrl) url else ""}\"")
+            buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"${if (validKey) key else ""}\"")
+            // Keep Flutter off the existing assistant backend until staging has one.
+            val assistant = staging.getProperty("agent.apiUrl", "").trim().trimEnd('/')
+            val stagingEndpoint = if (providers.gradleProperty("usbStaging").orNull == "true") {
+                "https://127.0.0.1:18443"
+            } else if (assistant.isEmpty()) "https://staging.invalid" else {
+                require(assistant.matches(Regex("https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~-]+)*")) &&
+                    uri(assistant).host != null && !uri(assistant).host.equals(uri(agentApiUrl.get()).host, ignoreCase = true)) {
+                    "Use a separate HTTPS staging host for agent.apiUrl"
+                }
+                assistant
+            }
+            buildConfigField("String", "AGENT_API_URL", "\"${stagingEndpoint}\"")
+            tasks.matching { it.name == "preDebugBuild" }.configureEach {
+                doFirst {
+                    check(validUrl && validKey) {
+                        "Set a separate staging URL and publishable key in mobile/staging.properties."
+                    }
+                }
+            }
         }
 
         release {

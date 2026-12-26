@@ -17,6 +17,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.delay
+import androidx.lifecycle.repeatOnLifecycle
+import com.example.myapplication.data.remote.SupabaseRuntime
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,22 +62,18 @@ class LiveQueueActivity : ComponentActivity() {
 
 @Composable
 fun LiveQueueScreen(booking: PatientBooking, onBack: () -> Unit, onOpen: (Int) -> Unit = {}, dataVm: PatientDataViewModel = androidx.lifecycle.viewmodel.compose.viewModel()) {
+    RefreshBookingsOnReturn()
     val clinic = dataVm.clinicItems.find { it.id == booking.clinicId }
-    var liveBooking by remember { mutableStateOf(booking) }
-    var queueInfo by remember { mutableStateOf<Map<String, Any?>?>(null) }
-    LaunchedEffect(booking.reference) {
-        while (true) {
-            runCatching { SupabasePatientStore.refreshBookings() }
-            liveBooking = PatientRepositories.bookings.items.firstOrNull { it.reference == booking.reference } ?: booking
-            queueInfo = runCatching { SupabaseDataRepository.bookingQueueInfo(booking.reference) }.getOrNull()
-            delay(30_000)
-        }
-    }
-    val currentBooking = liveBooking
+    val state = rememberQueueInfo(booking.reference)
+    val queueInfo = state.info
+    val currentBooking = booking.copy(
+        databaseStatus = queueInfo?.get("status") as? String ?: booking.databaseStatus,
+        queueNumber = (queueInfo?.get("queue_number") as? Number)?.toInt() ?: booking.queueNumber)
     val current = (queueInfo?.get("current") as? Number)?.toInt() ?: 0
-    val ahead = (queueInfo?.get("ahead") as? Number)?.toInt() ?: 0
-    val waitingMinutes = (queueInfo?.get("waiting_minutes") as? Number)?.toInt() ?: currentBooking.waitingMinutes
-    val waitingText = if (waitingMinutes >= 0) waitingMinutes.toString() + " د" else "غير متاح"
+    val ahead = (queueInfo?.get("ahead") as? Number)?.toInt()
+        ?.takeIf { currentBooking.databaseStatus in listOf("checked_in", "pending", "confirmed") }
+    val waitingMinutes = (queueInfo?.get("waiting_minutes") as? Number)?.toInt() ?: -1
+    val waitingText = if (waitingMinutes >= 0) "حوالي $waitingMinutes د" else "غير متاح"
     Scaffold(containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             Surface {
@@ -101,11 +99,15 @@ fun LiveQueueScreen(booking: PatientBooking, onBack: () -> Unit, onOpen: (Int) -
                         Text(clinic?.doctor ?: "العيادة", style = MaterialTheme.typography.titleMedium)
                         Text(listOfNotNull(clinic?.specialty, clinic?.area).joinToString(" • "), style = MaterialTheme.typography.bodySmall)
                     }
-                    AppBadge(currentBooking.reference)
                 }
+                AppBadge("المرجع: ${currentBooking.reference}")
                 Text("${currentBooking.date} • ${currentBooking.period}", style = MaterialTheme.typography.bodySmall)
             }
-            if (current > 0 && waitingMinutes in 0..25) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(state.message, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { state.version++ }, enabled = !state.loading) { Text("تحديث") }
+            }
+            if (currentBooking.databaseStatus in listOf("pending", "confirmed") && current > 0 && waitingMinutes in 0..25) {
                 Surface(color = MaterialTheme.colorScheme.tertiaryContainer, shape = MaterialTheme.shapes.large) {
                     Row(Modifier.padding(Dimens.Medium), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Dimens.Small)) {
                         Icon(Icons.Outlined.NotificationsActive, null)
@@ -121,15 +123,11 @@ fun LiveQueueScreen(booking: PatientBooking, onBack: () -> Unit, onOpen: (Int) -
                 Surface(color = MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.medium) {
                     Row(Modifier.fillMaxWidth().padding(Dimens.Small), horizontalArrangement = Arrangement.SpaceEvenly) {
                         QueueMetric("الدور الحالي", if (current == 0) "—" else current.toString(), Modifier.weight(1f))
-                        QueueMetric("مرضى قبلك", ahead.toString(), Modifier.weight(1f))
+                        QueueMetric("مرضى قبلك", ahead?.toString() ?: "—", Modifier.weight(1f))
                         QueueMetric("وقت الانتظار", waitingText, Modifier.weight(1f))
                     }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("تقدم الطابور")
-                    Text("$current من ${currentBooking.queueNumber}")
-                }
-                LinearProgressIndicator(progress = { (current.toFloat() / currentBooking.queueNumber.coerceAtLeast(1)).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+
                 Row(horizontalArrangement = Arrangement.spacedBy(Dimens.Small)) {
                     Icon(Icons.Outlined.VerifiedUser, null, tint = MaterialTheme.colorScheme.primary)
                     Text("تُعرض أرقام الدور فقط دون أسماء حفاظاً على خصوصية المرضى.", style = MaterialTheme.typography.bodySmall)
@@ -145,8 +143,8 @@ fun LiveQueueScreen(booking: PatientBooking, onBack: () -> Unit, onOpen: (Int) -
                     status in listOf("in_progress", "completed"),
                     status == "completed"
                 )
-                if (status == "cancelled" || status == "skipped") {
-                    Text(if (status == "cancelled") "تم إلغاء الحجز" else "تم تخطي الدور")
+                if (status in listOf("cancelled", "skipped", "no_show")) {
+                    Text(queueLabel(status))
                 } else {
                     listOf("تم استلام الحجز", "تم تسجيل الوصول", "في انتظار الكشف", "داخل غرفة الطبيب", "اكتمل الكشف").forEachIndexed { index, label ->
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Dimens.Small)) {
@@ -176,4 +174,52 @@ private fun QueueMetric(label: String, value: String, modifier: Modifier = Modif
         Text(label, style = MaterialTheme.typography.bodySmall)
         Text(value, style = MaterialTheme.typography.titleLarge)
     }
+}
+
+internal fun queueLabel(status: String) = when (status) {
+    "skipped" -> "تم تجاوز دورك. سجّل حضورك عند الاستقبال"
+    "no_show" -> "سُجّل عدم الحضور"
+    "cancelled" -> "تم إلغاء الحجز"
+    "completed" -> "اكتمل الكشف"
+    "in_progress" -> "داخل الكشف"
+    "checked_in" -> "تم تسجيل حضورك"
+    else -> "بانتظار تسجيل الحضور"
+}
+
+internal class PatientQueueState {
+    var info by mutableStateOf<Map<String, Any?>?>(null)
+    var version by mutableStateOf(0)
+    var loading by mutableStateOf(false)
+    var message by mutableStateOf("جارٍ تحميل الدور")
+}
+
+@Composable
+internal fun rememberQueueInfo(reference: String?): PatientQueueState {
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val user = SupabaseRuntime.store.userId()
+    val state = remember(user, reference) { PatientQueueState() }
+    LaunchedEffect(lifecycle, user, reference, state.version) {
+        if (user == null || reference == null) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (SupabaseRuntime.store.userId() == user) {
+                state.loading = true
+                try {
+                    val info = SupabaseDataRepository.bookingQueueInfo(reference)
+                    if (SupabaseRuntime.store.userId() != user) break
+                    state.info = info
+                    state.message = "آخر تحديث " + java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date())
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    state.info = null
+                    state.message = "تعذر تحديث الدور. " + state.message.substringAfter("تعذر تحديث الدور. ").takeIf { it.startsWith("آخر") }.orEmpty()
+                } finally {
+                    state.loading = false
+                }
+                delay(30_000)
+            }
+            state.info = null
+        }
+    }
+    return state
 }

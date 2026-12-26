@@ -67,7 +67,8 @@ object SupabaseAuthRepository : AuthRepository {
         price: Double,
         latitude: Double?,
         longitude: Double?,
-        password: String
+        password: String,
+        imageUri: String?
     ): String = withContext(Dispatchers.IO) {
         val response = SupabaseRuntime.api.signUp(com.google.gson.Gson().toJsonTree(mapOf(
             "email" to email.trim(),
@@ -84,7 +85,8 @@ object SupabaseAuthRepository : AuthRepository {
         val user = auth.user ?: throw IllegalStateException("لم يرجع الخادم بيانات الحساب")
         val token = auth.accessToken
         if (token.isNullOrBlank()) {
-            return@withContext "تم إنشاء حساب الدخول. أكّد البريد الإلكتروني أولاً، ثم سجّل الدخول لإكمال تسجيل العيادة."
+            return@withContext "تم إنشاء حساب الدخول. أكّد البريد الإلكتروني أولاً، ثم سجّل الدخول لإكمال تسجيل العيادة." +
+                if (imageUri != null) " ارفع الصورة من إعدادات العيادة بعد تسجيل الدخول." else ""
         }
         SupabaseRuntime.store.save(token, auth.refreshToken, user.id, user.email, auth.expiresIn)
         try {
@@ -94,8 +96,18 @@ object SupabaseAuthRepository : AuthRepository {
                 "phone" to phone, "address" to address, "price" to price,
                 "latitude" to latitude, "longitude" to longitude
             ))
+            val photoMessage = if (imageUri == null) "" else try {
+                val id = SupabaseDataRepository.currentClinicId()
+                val path = ProfilePhotos.upload(imageUri, true)
+                SupabaseDataRepository.update("clinics", mapOf("id" to "eq.$id"), mapOf("image_path" to path))
+                " تم حفظ الصورة."
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                " تعذر رفع الصورة، أعد اختيارها من إعدادات العيادة."
+            }
             SupabaseRuntime.store.clear()
-            "تم إنشاء حساب العيادة بنجاح."
+            "تم إنشاء حساب العيادة بنجاح." + photoMessage
         } catch (error: Exception) {
             SupabaseRuntime.store.clear()
             throw error

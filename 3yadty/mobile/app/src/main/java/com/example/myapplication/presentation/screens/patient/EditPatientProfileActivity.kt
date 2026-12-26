@@ -49,7 +49,7 @@ fun EditPatientProfileScreen(onBack: () -> Unit, onSaved: (String) -> Unit, vm: 
             vm.requestError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             AppCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    PatientAvatar(vm.name)
+                    PatientAvatar(vm.name, path = vm.imageUri)
                     TextButton(onClick = { picker.launch("image/*") }) {
                         Text(if (vm.imageUri == null) "تغيير الصورة الشخصية" else "تم اختيار صورة - تغيير")
                     }

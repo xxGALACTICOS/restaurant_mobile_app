@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+from agent.tools.booking_flow import slots
 from agent.tools.common import (
     ACTIVE_APPOINTMENT_STATUSES,
     CLINICS_TABLE,
@@ -89,8 +90,6 @@ def create_directory_tools(ctx: ToolContext) -> list[Callable[..., dict[str, Any
                     settings_row=settings_map.get(cid, default_clinic_settings(cid)),
                     rating_stats=ratings_map.get(cid),
                 )
-                if open_only and not summary["accepting_bookings"]:
-                    continue
                 if spec_q and spec_q not in str(summary.get("specialty") or "").lower():
                     continue
                 if name_q:
@@ -115,7 +114,10 @@ def create_directory_tools(ctx: ToolContext) -> list[Callable[..., dict[str, Any
                     avg_r = summary.get("average_rating")
                     if avg_r is None or float(avg_r) < min_r:
                         continue
-                results.append(summary)
+                if ctx.user.role == "patient":
+                    summary["accepting_bookings"] = bool(slots(db, cid))
+                if not open_only or summary["accepting_bookings"]:
+                    results.append(summary)
 
             sort_key = sort_by.strip().lower()
             if sort_key == "price_asc":
@@ -191,9 +193,12 @@ def create_directory_tools(ctx: ToolContext) -> list[Callable[..., dict[str, Any
             )
             rating_stats = compute_rating_stats(reviews)
 
+            summary = format_clinic_summary(clinic_row, cfg, rating_stats)
+            if ctx.user.role == "patient":
+                summary["accepting_bookings"] = bool(slots(db, cid))
             return {
                 "ok": True,
-                "clinic": format_clinic_summary(clinic_row, cfg, rating_stats),
+                "clinic": summary,
                 "settings": cfg,
                 "working_hours": working_hours,
                 "rating_summary": rating_stats,
@@ -288,7 +293,21 @@ def create_directory_tools(ctx: ToolContext) -> list[Callable[..., dict[str, Any
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
-    def get_clinic_availability(clinic_id: int, date: str) -> dict[str, Any]:
+    def get_clinic_availability(clinic_id: int, date: str = "") -> dict[str, Any]:
+        """Get the patient's bookable Cairo windows for an ISO date or the whole current seven-day horizon."""
+        if ctx.user.role != "patient":
+            return staff_availability(clinic_id, date)
+        ctx.notify("get_clinic_availability", {"clinic_id": clinic_id, "date": date})
+        try:
+            available = slots(ctx.booking_db(), validate_clinic_id(clinic_id))
+            day = validate_iso_date(date, "date") if date.strip() else ""
+            windows = [w for w in available if not day or w["visit_date"] == day]
+            return {"ok": True, "clinic_id": clinic_id, "windows": windows,
+                    "accepting_bookings": bool(windows), "alternatives": [] if windows else available[:3]}
+        except Exception:
+            return {"ok": False, "error": "تعذر تحميل الفترات المتاحة."}
+
+    def staff_availability(clinic_id: int, date: str) -> dict[str, Any]:
         """Check booking load, daily limit, live queue status, and working hours for a clinic on a date.
 
         Args:

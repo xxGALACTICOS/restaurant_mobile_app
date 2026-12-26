@@ -33,11 +33,13 @@ final class AgentDoneEvent extends AgentStreamEvent {
     required this.sessionId,
     required this.reply,
     this.toolNames = const [],
+    this.actions = const {},
   });
 
   final String sessionId;
   final String reply;
   final List<String> toolNames;
+  final Map<String, String> actions;
 }
 
 final class AgentErrorEvent extends AgentStreamEvent {
@@ -268,6 +270,9 @@ Stream<AgentStreamEvent> parseSseLines(Stream<String> lines) async* {
             sessionId: '${decoded['session_id'] ?? ''}',
             reply: '${decoded['reply'] ?? ''}',
             toolNames: names,
+            actions: decoded['actions'] is Map
+                ? Map<String, String>.from(decoded['actions'] as Map)
+                : const {},
           );
         case 'error':
           return AgentErrorEvent(
@@ -335,8 +340,18 @@ class HttpAgentChatClient implements AgentChatClient {
 
   final HttpClient? _httpClient;
 
-  HttpClient _createClient() {
+  HttpClient _createClient(AgentConfig config) {
     if (_httpClient != null) return _httpClient;
+    if (!const bool.fromEnvironment('dart.vm.product') &&
+        config.baseUrl == 'https://127.0.0.1:18443') {
+      const ca = String.fromEnvironment('USB_STAGING_CA');
+      if (ca.isEmpty) throw StateError('Missing USB staging certificate');
+      final tls = SecurityContext(withTrustedRoots: false)
+        ..setTrustedCertificatesBytes(base64Decode(ca));
+      return HttpClient(context: tls)
+        ..findProxy = ((_) => 'DIRECT')
+        ..connectionTimeout = const Duration(seconds: 15);
+    }
     return HttpClient()..connectionTimeout = const Duration(seconds: 15);
   }
 
@@ -355,7 +370,7 @@ class HttpAgentChatClient implements AgentChatClient {
     required String dateTo,
   }) async {
     final ownsClient = _httpClient == null;
-    final client = _createClient();
+    final client = _createClient(config);
     try {
       final uri = Uri.parse(
         '${_normalizedBase(config.baseUrl)}/financial-summary',
@@ -401,7 +416,7 @@ class HttpAgentChatClient implements AgentChatClient {
     required AgentConfig config,
   }) async* {
     final ownsClient = _httpClient == null;
-    final client = _createClient();
+    final client = _createClient(config);
 
     try {
       final uri = Uri.parse('${_normalizedBase(config.baseUrl)}/chat/stream');
@@ -461,7 +476,7 @@ class HttpAgentChatClient implements AgentChatClient {
     int limit = 20,
   }) async {
     final ownsClient = _httpClient == null;
-    final client = _createClient();
+    final client = _createClient(config);
     try {
       final uri = Uri.parse(
         '${_normalizedBase(config.baseUrl)}/sessions?role=${Uri.encodeQueryComponent(config.role.apiValue)}&limit=$limit',
@@ -500,7 +515,7 @@ class HttpAgentChatClient implements AgentChatClient {
   }) async {
     if (sessionId.isEmpty) return const [];
     final ownsClient = _httpClient == null;
-    final client = _createClient();
+    final client = _createClient(config);
     try {
       final uri = Uri.parse(
         '${_normalizedBase(config.baseUrl)}/sessions/${Uri.encodeComponent(sessionId)}/messages',
@@ -539,7 +554,7 @@ class HttpAgentChatClient implements AgentChatClient {
   }) async {
     if (sessionId.isEmpty) return;
     final ownsClient = _httpClient == null;
-    final client = _createClient();
+    final client = _createClient(config);
     try {
       final uri = Uri.parse(
         '${_normalizedBase(config.baseUrl)}/sessions/${Uri.encodeComponent(sessionId)}',

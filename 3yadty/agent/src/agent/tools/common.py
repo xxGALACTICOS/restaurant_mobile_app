@@ -35,6 +35,8 @@ APPOINTMENT_STATUSES: frozenset[str] = frozenset(
         "in_progress",
         "completed",
         "cancelled",
+        "skipped",
+        "no_show",
     }
 )
 ACTIVE_APPOINTMENT_STATUSES: frozenset[str] = frozenset(
@@ -102,11 +104,25 @@ class ToolContext:
     ) -> None:
         self.user = user
         self.settings = settings
+        from agent.tools.booking_flow import BookingFlow
+        self.flow = BookingFlow()
+        self._booking_client = db
         self._db = db
         self._on_tool_call = on_tool_call
         self._resolved_clinic_id: int | None = user.clinic_id
 
+    def booking_db(self) -> Any:
+        """All patient reads and booking RPCs use the signed-in account."""
+        if self._booking_client is None:
+            from agent.db.supabase_client import is_privileged_supabase_key
+            if not self.user.access_token or is_privileged_supabase_key(self.settings.supabase_key or ""):
+                raise ValueError("Booking requires a signed-in account and a publishable Supabase key.")
+            self._booking_client = get_supabase_client(self.settings, access_token=self.user.access_token)
+        return self._booking_client
+
     def get_db(self) -> Any:
+        if self.user.role == "patient":
+            return self.booking_db()
         if self._db is None:
             self._db = get_supabase_client(
                 self.settings,
@@ -239,10 +255,7 @@ def parse_number(raw: Any) -> float | None:
 
 
 def _clinic_timezone():
-    try:
-        return ZoneInfo("Africa/Cairo")
-    except ZoneInfoNotFoundError:
-        return timezone(timedelta(hours=2))
+    return ZoneInfo("Africa/Cairo")
 
 
 def utc_now_iso() -> str:

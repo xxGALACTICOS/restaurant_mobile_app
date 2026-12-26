@@ -1,5 +1,6 @@
 package com.example.myapplication.data.repository
 
+import com.example.myapplication.core.HoursDisplay
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import com.example.myapplication.data.remote.SupabaseRuntime
@@ -10,6 +11,13 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private fun periodLabel(id: String) = when (id) {
+    "evening" -> "الفترة المسائية"
+    "night" -> "الفترة الليلية"
+    "morning" -> "الفترة الصباحية"
+    else -> HoursDisplay.window(id)
+}
 
 private fun Map<String, Any?>.text(key: String) = this[key]?.toString().orEmpty()
 private fun Map<String, Any?>.long(key: String) = (this[key] as? Number)?.toLong() ?: this[key]?.toString()?.toLongOrNull() ?: 0L
@@ -54,14 +62,15 @@ object SupabasePatientStore {
             } catch (_: Exception) {
                 emptyList()
             }
-        val settings = optionalRows { SupabaseDataRepository.select("clinic_settings", mapOf("select" to "clinic_id,is_open,temporary_closure")) }
+        val settings = optionalRows { SupabaseDataRepository.select("clinic_settings", mapOf("select" to "clinic_id,is_open,temporary_closure,holidays")) }
             .associateBy { it.long("clinic_id") }
-        val hours = optionalRows { SupabaseDataRepository.select("working_hours", mapOf("select" to "clinic_id,weekday,enabled,start_time,end_time")) }
+        val hours = optionalRows { SupabaseDataRepository.select("working_hours", mapOf("select" to "clinic_id,weekday,enabled,start_time,end_time,pause_start,pause_end")) }
             .groupBy { it.long("clinic_id") }
         val reviewRows = optionalRows { SupabaseDataRepository.select("reviews", mapOf("select" to "clinic_id,rating")) }
-        val calendar = java.util.Calendar.getInstance()
+        val calendar = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Africa/Cairo"))
+        val isoToday = String.format(Locale.US, "%tF", calendar)
+        val clock = String.format(Locale.US, "%tH:%tM", calendar, calendar)
         val weekday = calendar.get(java.util.Calendar.DAY_OF_WEEK) % 7
-        val currentMinutes = calendar.get(java.util.Calendar.HOUR_OF_DAY) * 60 + calendar.get(java.util.Calendar.MINUTE)
         val ratings = reviewRows.groupBy { it.long("clinic_id") }.mapValues { (_, values) ->
             values.map { it.long("rating").toDouble() }.average()
         }
@@ -70,20 +79,23 @@ object SupabasePatientStore {
             if (idLong !in 1..Int.MAX_VALUE.toLong()) return@mapNotNull null
             val setting = settings[idLong]
             val todayHours = hours[idLong]?.firstOrNull { it.long("weekday").toInt() == weekday }
-            val baseOpen = setting?.bool("is_open", true) != false && setting?.bool("temporary_closure") != true
-            val enabledToday = todayHours?.bool("enabled", false) ?: false
-            val startParts = todayHours?.text("start_time")?.take(5)?.split(":")
-            val endParts = todayHours?.text("end_time")?.take(5)?.split(":")
-            val startMinutes = if (startParts?.size == 2) (startParts[0].toIntOrNull() ?: 0) * 60 + (startParts[1].toIntOrNull() ?: 0) else 0
-            val endMinutes = if (endParts?.size == 2) (endParts[0].toIntOrNull() ?: 0) * 60 + (endParts[1].toIntOrNull() ?: 0) else 0
-            val openNow = baseOpen && todayHours != null && enabledToday &&
-                currentMinutes >= startMinutes && currentMinutes < endMinutes
+            val start = todayHours?.text("start_time")?.take(5).orEmpty()
+            val end = todayHours?.text("end_time")?.take(5).orEmpty()
+            val from = todayHours?.text("pause_start")?.take(5).orEmpty()
+            val until = todayHours?.text("pause_end")?.take(5).orEmpty()
+            val holiday = (setting?.get("holidays") as? List<*>)?.contains(isoToday) == true
+            val availableToday = setting?.bool("is_open") == true && !setting.bool("temporary_closure") &&
+                todayHours?.bool("enabled") == true && !holiday && clock < end &&
+                !(until == end && from.isNotEmpty() && clock >= from)
+            val openNow = availableToday && clock >= start &&
+                !(from.isNotEmpty() && clock >= from && clock < until)
 
 
             ClinicSummary(
                 id = idLong.toInt(),
                 name = row.text("name"),
                 doctor = row.text("doctor_name"),
+                imagePath = (row["image_path"] as? String)?.takeUnless { it.contains(':') },
                 specialty = row.text("specialty"),
                 area = row.text("area").ifBlank { row.text("address") },
                 price = row.double("price").toInt(),
@@ -92,7 +104,7 @@ object SupabasePatientStore {
                 rating = ratings[idLong] ?: 0.0,
                 waitingPatients = -1,
                 openNow = openNow,
-                availableToday = baseOpen && enabledToday,
+                availableToday = availableToday,
                 latitude = row["latitude"]?.toString()?.toDoubleOrNull(),
                 longitude = row["longitude"]?.toString()?.toDoubleOrNull()
             )
@@ -104,10 +116,10 @@ object SupabasePatientStore {
     suspend fun refreshBookings() = withContext(Dispatchers.IO) {
         val rows = SupabaseDataRepository.appointmentsForPatient(userId())
         val mapped = rows.map { row ->
-            val queueInfo = runCatching { SupabaseDataRepository.bookingQueueInfo(row.text("reference")) }.getOrNull()
             val status = when (row.text("status").lowercase()) {
                 "completed", "complete" -> "Completed"
-                "cancelled", "canceled", "skipped" -> "Cancelled"
+                "cancelled", "canceled" -> "Cancelled"
+                "no_show" -> "NoShow"
                 else -> "Upcoming"
             }
             val date = row.text("appointment_date")
@@ -119,13 +131,17 @@ object SupabasePatientStore {
                 reference = row.text("reference"),
                 clinicId = row.long("clinic_id").toInt(),
                 date = prettyDate,
-                period = if (row.text("period_id").equals("evening", true)) "الفترة المسائية" else "الفترة الليلية",
+                period = periodLabel(row.text("period_id")),
                 patientName = row.text("patient_name"),
                 notes = row.text("notes"),
                 queueNumber = row.long("queue_number").toInt(),
-                waitingMinutes = (queueInfo?.get("waiting_minutes") as? Number)?.toInt() ?: queueInfo?.get("waiting_minutes")?.toString()?.toIntOrNull() ?: -1,
+                waitingMinutes = -1,
                 status = status,
                 appointmentId = row.text("id"),
+                canCancel = row["checked_in_at"] == null && row["started_at"] == null &&
+                    (row.text("status") in listOf("pending", "confirmed") ||
+                    (row.text("status") == "skipped" && row.text("skip_reason") == "absent")),
+                cancellation = row.cancellationDetails(),
                 databaseStatus = row.text("status")
             )
         }
@@ -166,7 +182,7 @@ object SupabasePatientStore {
             ?: throw IllegalStateException("لم يتم العثور على ملف المستخدم في profiles.")
         profileName.value = row.text("full_name")
         profilePhone.value = row.text("phone")
-        profileImage.value = row["avatar_path"]?.toString()
+        profileImage.value = (row["avatar_path"] as? String)?.takeUnless { it.contains(':') }
         profileEmail.value = SupabaseRuntime.store.email().orEmpty()
     }
 
@@ -213,9 +229,13 @@ object SupabaseClinicRepository : ClinicRepository {
 }
 object SupabaseBookingRepository : BookingRepository {
     override val items: List<PatientBooking> get() = SupabasePatientStore.bookings
-    override fun estimate(request: BookingRequest): BookingEstimate {
-        val clinic = SupabasePatientStore.clinics.firstOrNull { it.id == request.clinicId }
-        return BookingEstimate(-1, -1)
+    override suspend fun slots(clinicId: Int): List<BookingSlot> {
+        val rows = SupabaseDataRepository.patientSlots(clinicId)
+        val week = HoursDisplay.patientWeek()
+        return rows.filter { it.text("visit_date") in week }.map { row ->
+            BookingSlot(row.text("visit_date"), row.text("window_id"),
+                row.long("next_number").toInt(), row.long("wait_minutes").toInt())
+        }
     }
     override suspend fun create(request: BookingRequest): PatientBooking {
         if (!com.example.myapplication.core.InputValidation.isValidName(request.patientName, 3, 150)) {
@@ -225,17 +245,14 @@ object SupabaseBookingRepository : BookingRepository {
             throw IllegalArgumentException("تاريخ الحجز غير صحيح.")
         }
         if (request.notes.trim().length > 1000) throw IllegalArgumentException("الملاحظات يجب ألا تتجاوز 1000 حرف.")
-        val row = SupabaseDataRepository.createClinicBooking(
-            request.clinicId.toLong(), request.date, request.periodId,
-            request.patientName, request.notes
-        )
+        val row = SupabaseDataRepository.bookPatientWindow(request)
         val reference = row.text("reference")
         val queue = runCatching { SupabaseDataRepository.bookingQueueInfo(reference) }.getOrNull()
         val booking = PatientBooking(
             reference = reference,
             clinicId = row.long("clinic_id").toInt(),
             date = row.text("appointment_date"),
-            period = if (row.text("period_id") == "evening") "الفترة المسائية" else "الفترة الليلية",
+            period = periodLabel(row.text("period_id")),
             patientName = row.text("patient_name"),
             notes = row.text("notes"),
             queueNumber = row.long("queue_number").toInt(),
@@ -247,9 +264,12 @@ object SupabaseBookingRepository : BookingRepository {
         SupabasePatientStore.bookings.add(0, booking)
         return booking
     }
-    override suspend fun cancel(reference: String) {
-        SupabaseDataRepository.changeBookingStatus(reference, "cancelled")
-        SupabasePatientStore.refreshBookings()
+    override suspend fun cancel(reference: String, reason: String?) {
+        SupabaseDataRepository.cancelBooking(reference, reason)
+        try {
+            SupabasePatientStore.refreshBookings()
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { error("تم إلغاء الحجز، حدّث القائمة") }
     }
 }
 object SupabaseFavoritesRepository : FavoritesRepository {
@@ -314,8 +334,14 @@ object SupabaseProfileRepository : ProfileRepository {
         if (email.trim() != this.email.trim()) {
             throw IllegalStateException("تغيير البريد الإلكتروني يحتاج مسار تأكيد منفصل من Supabase، ولم يتم تغيير البريد.")
         }
-        if (imageUri != this.imageUri) throw IllegalStateException("رفع الصور مؤجل حالياً؛ لم يتم حفظ الصورة.")
-        SupabaseDataRepository.updateProfile(userId, name, phone)
+        val old = this.imageUri
+        if (imageUri != null && imageUri != old) {
+            val path = ProfilePhotos.upload(imageUri, false)
+            SupabaseDataRepository.update("profiles", mapOf("id" to "eq.$userId"),
+                mapOf("full_name" to name, "phone" to phone, "avatar_path" to path))
+            this.imageUri = path
+            ProfilePhotos.removeOld(old, false)
+        } else SupabaseDataRepository.updateProfile(userId, name, phone)
         this.name = name
         this.phone = phone
     }

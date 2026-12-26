@@ -241,6 +241,7 @@ class _AgentConversationScreenState extends State<AgentConversationScreen> {
 
   StreamSubscription<AgentStreamEvent>? _activeStream;
   String? _sessionId;
+  Map<String, String> _actions = const {};
   bool _isStreaming = false;
   bool _isLoadingHistory = false;
   int _messageSeq = 0;
@@ -380,6 +381,7 @@ class _AgentConversationScreenState extends State<AgentConversationScreen> {
       setState(() {
         _isStreaming = false;
         _sessionId = conversation.sessionId;
+        _actions = const {};
         _messages
           ..clear()
           ..add(_welcomeMessageItem())
@@ -406,6 +408,7 @@ class _AgentConversationScreenState extends State<AgentConversationScreen> {
           .toList();
       if (wasActive) {
         _sessionId = null;
+      _actions = const {};
         _messages
           ..clear()
           ..add(_welcomeMessageItem());
@@ -442,6 +445,7 @@ class _AgentConversationScreenState extends State<AgentConversationScreen> {
     setState(() {
       _isStreaming = false;
       _sessionId = null;
+      _actions = const {};
       if (newRole != null) {
         _config = AgentConfig.forRole(
           newRole,
@@ -473,13 +477,14 @@ class _AgentConversationScreenState extends State<AgentConversationScreen> {
 
   void _sendMessage([String? suggested]) {
     final text = (suggested ?? _messageController.text).trim();
-    if (text.isEmpty || _isStreaming) return;
+    if (text.isEmpty || _isStreaming || _isLoadingHistory) return;
 
     final assistantId = _nextId();
 
     setState(() {
       _messageController.clear();
       _isStreaming = true;
+      _actions = const {};
       _messages.add(
         ConversationMessage(id: _nextId(), text: text, isUser: true),
       );
@@ -555,14 +560,15 @@ class _AgentConversationScreenState extends State<AgentConversationScreen> {
           (msg) => msg.copyWith(text: msg.text + text),
         );
         _scrollToBottom();
-      case AgentDoneEvent(:final sessionId, :final reply, :final toolNames):
+      case AgentDoneEvent(:final sessionId, :final reply, :final toolNames, :final actions):
+        _actions = actions;
         if (sessionId.isNotEmpty) {
           _sessionId = sessionId;
         }
         _updateAssistant(
           assistantId,
           (msg) => msg.copyWith(
-            text: msg.text.isEmpty ? reply : msg.text,
+            text: reply.isNotEmpty ? reply : msg.text,
             isStreaming: false,
             toolCalls: toolNames.isNotEmpty ? toolNames : msg.toolCalls,
           ),
@@ -683,6 +689,32 @@ class _AgentConversationScreenState extends State<AgentConversationScreen> {
               },
             ),
           ),
+          if (!_isStreaming && !_isLoadingHistory &&
+              (_config.role == AgentRole.patient || _actions.isNotEmpty))
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Row(
+                children: [
+                  for (final action in <String, String>{
+                    ..._actions,
+                    if (_config.role == AgentRole.patient) ...{
+                      'حجوزاتي': 'حجوزاتي',
+                      'حجز جديد': 'حجز جديد',
+                      'متابعة الدور': 'متابعة الدور',
+                      'إلغاء حجز': 'إلغاء حجز',
+                    },
+                  }.entries)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: ActionChip(
+                        label: Text(action.key),
+                        onPressed: () => _sendMessage(action.value),
+                      ),
+                    ),
+                ],
+              ),
+            ),
           StreamingChatInput(
             controller: _messageController,
             isStreaming: _isStreaming,

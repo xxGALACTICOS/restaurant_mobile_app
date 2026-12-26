@@ -33,6 +33,18 @@ data class SupabaseProfileDto(
     val phone: String
 )
 interface SupabaseApi {
+    @POST("storage/v1/object/{bucket}/{owner}/{file}")
+    suspend fun uploadImage(@Path("bucket") bucket: String, @Path("owner") owner: String,
+        @Path("file") file: String, @Body body: okhttp3.RequestBody): Response<okhttp3.ResponseBody>
+
+    @GET("storage/v1/object/authenticated/{bucket}/{owner}/{file}")
+    suspend fun readImage(@Path("bucket") bucket: String, @Path("owner") owner: String,
+        @Path("file") file: String): Response<okhttp3.ResponseBody>
+
+    @DELETE("storage/v1/object/{bucket}/{owner}/{file}")
+    suspend fun deleteImage(@Path("bucket") bucket: String, @Path("owner") owner: String,
+        @Path("file") file: String): Response<okhttp3.ResponseBody>
+
     @POST("rest/v1/rpc/{function}")
     suspend fun callRpc(
         @Path("function") function: String,

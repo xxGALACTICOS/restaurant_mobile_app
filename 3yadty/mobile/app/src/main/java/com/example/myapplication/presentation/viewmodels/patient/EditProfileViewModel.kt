@@ -42,14 +42,9 @@ class EditProfileViewModel(private val repository: ProfileRepository = PatientRe
         successMessage = null
         viewModelScope.launch {
             try {
-                val imageChanged = imageUri != repository.imageUri
-                repository.update(name.trim(), phone.trim(), email.trim(), repository.imageUri)
-                if (imageChanged) {
-                    imageUri = repository.imageUri
-                    successMessage = "تم حفظ الاسم ورقم الهاتف. رفع الصورة غير متاح حالياً حتى إعداد Storage."
-                } else {
-                    successMessage = "تم حفظ بيانات الملف الشخصي."
-                }
+                repository.update(name.trim(), phone.trim(), email.trim(), imageUri)
+                imageUri = repository.imageUri
+                successMessage = "تم حفظ بيانات الملف الشخصي."
                 saved = true
             }
             catch (e: CancellationException) { throw e }

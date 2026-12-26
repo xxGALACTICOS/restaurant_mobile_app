@@ -38,7 +38,7 @@ class AppointmentDetailsActivity : ComponentActivity() {
         val legacyPhone = intent.getStringExtra("appointment_phone").orEmpty()
         setContent {
             MyApplicationTheme {
-                var refresh by remember { mutableIntStateOf(0) }
+                val actions = rememberAppointmentActions()
                 val appointment = ClinicAppointmentsMockRepository.findById(appointmentId)
                     ?: ClinicAppointmentsMockRepository.findByPhone(legacyPhone)
                 if (appointment == null) {
@@ -59,29 +59,9 @@ class AppointmentDetailsActivity : ComponentActivity() {
                         onReminder = {
                             Toast.makeText(this, "خدمة التذكيرات غير مهيأة حالياً.", Toast.LENGTH_SHORT).show()
                         },
-                        onCheckIn = {
-                            lifecycleScope.launch {
-                                try {
-                                    SupabaseDataRepository.changeBookingStatus(appointment.reference, "checked_in")
-                                    ClinicAppointmentsMockRepository.refreshFromSupabase()
-                                    refresh++
-                                } catch (error: Exception) {
-                                    Toast.makeText(this@AppointmentDetailsActivity, error.message ?: "Unable to check in appointment.", Toast.LENGTH_LONG).show()
-                                }
-                            }
-                        },
-                        onCancel = {
-                            lifecycleScope.launch {
-                                try {
-                                    SupabaseDataRepository.changeBookingStatus(appointment.reference, "cancelled")
-                                    ClinicAppointmentsMockRepository.refreshFromSupabase()
-                                    refresh++
-                                } catch (error: Exception) {
-                                    Toast.makeText(this@AppointmentDetailsActivity, error.message ?: "Unable to cancel appointment.", Toast.LENGTH_LONG).show()
-                                }
-                            }
-                        },
-                        refreshKey = refresh,
+                        onCheckIn = { actions.applyChange(appointment.reference, "checked_in") },
+                        onCancel = { actions.applyChange(appointment.reference, "cancelled", it) },
+                        busy = actions.busy,
                         onEdit = {
                             startActivity(Intent(this, AddManualAppointmentActivity::class.java)
                                 .putExtra("edit_appointment_id", appointment.appointmentId))
@@ -101,9 +81,9 @@ private fun AppointmentDetailsScreen(
     onCall: () -> Unit,
     onReminder: () -> Unit,
     onCheckIn: () -> Unit,
-    onCancel: () -> Unit,
+    onCancel: (String) -> Unit,
     onEdit: () -> Unit,
-    refreshKey: Int
+    busy: Boolean
 ) {
     var showCancelDialog by remember { mutableStateOf(false) }
     val current = appointment
@@ -169,11 +149,13 @@ private fun AppointmentDetailsScreen(
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
                     DetailRow("موعد الزيارة", listOf(current.appointmentDate, current.time).filter { it.isNotBlank() }.joinToString(" • ").ifBlank { current.time })
+                    DetailRow("المرجع", current.reference)
                     DetailRow("نوع الحجز", if (current.sourceCode == AppointmentSource.DIRECT.code) "حجز يدوي من العيادة" else "حجز عبر تطبيق المريض")
                     DetailRow("رقم الدور", "#${current.queueNumber}")
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     DetailRow("سعر الكشف", if (current.price.isBlank()) "غير محدد" else "${current.price} ج.م")
                     DetailRow("حالة الموعد", current.status)
+                    if (current.cancellation.isNotBlank()) Text(current.cancellation)
                     if (current.notes.isNotBlank()) DetailRow("ملاحظات", current.notes)
                 }
             }
@@ -210,22 +192,22 @@ private fun AppointmentDetailsScreen(
                 Button(onClick = onReminder, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) {
                     Text("إرسال تذكير")
                 }
-                Button(
+                if (current.canArrive) Button(
                     onClick = onCheckIn,
                     modifier = Modifier.weight(1f),
-                    enabled = current.status == AppointmentStatus.PENDING.label || current.status == AppointmentStatus.CONFIRMED.label,
+                    enabled = !busy,
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),
                     shape = RoundedCornerShape(12.dp)
                 ) { Text("تسجيل حضور") }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onEdit, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) {
+                if (current.canEdit) OutlinedButton(enabled = !busy, onClick = onEdit, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) {
                     Text("تعديل الموعد")
                 }
-                OutlinedButton(
+                if (current.canCancel) OutlinedButton(
                     onClick = { showCancelDialog = true },
                     modifier = Modifier.weight(1f),
-                    enabled = current.status == AppointmentStatus.PENDING.label || current.status == AppointmentStatus.CONFIRMED.label || current.status == AppointmentStatus.CHECKED_IN.label,
+                    enabled = !busy,
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     shape = RoundedCornerShape(12.dp)
                 ) { Text("إلغاء الحجز") }
@@ -233,20 +215,10 @@ private fun AppointmentDetailsScreen(
         }
     }
 
-    if (showCancelDialog) {
-        AlertDialog(
-            onDismissRequest = { showCancelDialog = false },
-            title = { Text("إلغاء الحجز") },
-            text = { Text("هل تريد إلغاء موعد ${current.patientName}؟") },
-            confirmButton = {
-                TextButton(onClick = { onCancel(); showCancelDialog = false }) {
-                    Text("تأكيد الإلغاء", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCancelDialog = false }) { Text("رجوع") }
-            }
-        )
+    if (showCancelDialog && current.canCancel) {
+        com.example.myapplication.presentation.components.CancelBookingDialog(
+            current.patientName + " • " + current.appointmentDate + " • " + current.time + "\n" + current.reference,
+            true, { showCancelDialog = false }, onCancel)
     }
 }
 
